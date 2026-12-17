@@ -10,9 +10,20 @@ struct SyncSettingsView: View {
     @State private var password   = ""
     @State private var passphrase = ""
     @State private var autoSync   = false
+    @State private var saveError: Error?
 
-    private var canSync: Bool {
-        !url.isEmpty && !username.isEmpty && !password.isEmpty && !passphrase.isEmpty
+    private var draft: SyncConfig {
+        SyncConfig(
+            url: url.trimmingCharacters(in: .whitespacesAndNewlines),
+            username: username.trimmingCharacters(in: .whitespacesAndNewlines),
+            password: password, passphrase: passphrase,
+            autoSync: autoSync
+        )
+    }
+
+    private var isComplete: Bool {
+        let d = draft
+        return !d.url.isEmpty && !d.username.isEmpty && !d.password.isEmpty && !d.passphrase.isEmpty
     }
 
     var body: some View {
@@ -45,11 +56,14 @@ struct SyncSettingsView: View {
 
                 Section {
                     Toggle("自动同步", isOn: $autoSync)
+                } footer: {
+                    Text("打开 App、回到前台，以及修改记录后自动同步")
+                        .font(.caption)
                 }
 
                 Section {
                     Button {
-                        Task { await sync() }
+                        Task { await saveAndSync() }
                     } label: {
                         HStack {
                             Text("立即同步")
@@ -59,15 +73,15 @@ struct SyncSettingsView: View {
                             }
                         }
                     }
-                    .disabled(!canSync || store.isSyncing)
+                    .disabled(!isComplete || store.isSyncing)
 
-                    if let err = store.syncError {
+                    if let err = saveError ?? store.syncError {
                         Label(err.localizedDescription, systemImage: "exclamationmark.triangle")
                             .font(.caption)
                             .foregroundStyle(.red)
                     }
                     if let date = store.lastSyncDate {
-                        Label("上次同步：\(date.formatted(date: .omitted, time: .shortened))", systemImage: "checkmark.circle")
+                        Label("上次同步：\(date.formatted(.relative(presentation: .named)))", systemImage: "checkmark.circle")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -76,19 +90,40 @@ struct SyncSettingsView: View {
             .navigationTitle("同步设置")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") { dismiss() }
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存") { if persist() { dismiss() } }
+                        .disabled(!isComplete)
                 }
             }
+            .onAppear(perform: fillFromSaved)
         }
     }
 
-    private func sync() async {
-        let config = SyncConfig(
-            url: url, username: username,
-            password: password, passphrase: passphrase,
-            autoSync: autoSync
-        )
-        await store.sync(config: config)
+    private func fillFromSaved() {
+        guard let c = store.syncConfig else { return }
+        url = c.url
+        username = c.username
+        password = c.password
+        passphrase = c.passphrase
+        autoSync = c.autoSync
+    }
+
+    private func persist() -> Bool {
+        do {
+            try store.saveSyncConfig(draft)
+            saveError = nil
+            return true
+        } catch {
+            saveError = error
+            return false
+        }
+    }
+
+    private func saveAndSync() async {
+        guard persist() else { return }
+        await store.syncNow()
     }
 }
