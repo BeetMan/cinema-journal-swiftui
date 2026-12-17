@@ -6,6 +6,8 @@ import MovieTrackerCore
 @Observable
 final class MovieStore {
     private(set) var payload: SyncPayload
+    /// 排序、分组、序号、海报查找；payload 每次变化时重建
+    private(set) var library: Library
     private(set) var syncConfig: SyncConfig?
     private(set) var isSyncing = false
     private(set) var lastSyncDate: Date?
@@ -20,28 +22,31 @@ final class MovieStore {
     private static let lastSyncKey = "lastSyncDate"
 
     init() {
-        payload = local.load()
+        let loaded = local.load()
+        payload = loaded
+        library = Library(payload: loaded)
         syncConfig = configStore.load()
         lastSyncDate = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Date
     }
 
-    /// 合并结果的数组顺序不固定，同一天的记录按片名排，免得每次同步后跳动
-    var records: [MovieRecord] {
-        payload.records.sorted { $0.date != $1.date ? $0.date > $1.date : $0.title < $1.title }
-    }
+    var records: [MovieRecord] { library.records }
 
     // MARK: - Mutations
 
     func add(_ record: MovieRecord) {
         var r = record
         r.updatedAt = now()
-        payload.records.append(r)
+        var next = payload
+        next.records.append(r)
+        apply(next)
         changed()
     }
 
     func delete(id: String) {
-        payload.records.removeAll { $0.id == id }
-        payload.tombstones.append(Tombstone(id: id, deletedAt: now()))
+        var next = payload
+        next.records.removeAll { $0.id == id }
+        next.tombstones.append(Tombstone(id: id, deletedAt: now()))
+        apply(next)
         changed()
     }
 
@@ -59,7 +64,7 @@ final class MovieStore {
         do {
             let merged = try await WebDAVClient(config: config).sync(local: payload)
             // 同步期间可能有本地编辑：再与当前本地合并一次，免得被覆盖
-            payload = mergeSyncPayloads(merged, payload)
+            apply(mergeSyncPayloads(merged, payload))
             lastSyncedKey = syncPayloadKey(merged)
             save()
             let date = Date()
@@ -80,6 +85,11 @@ final class MovieStore {
     }
 
     // MARK: - Private
+
+    private func apply(_ next: SyncPayload) {
+        payload = next
+        library = Library(payload: next)
+    }
 
     /// 与网页版一致：编辑后防抖 5 秒自动推送
     private func changed() {
