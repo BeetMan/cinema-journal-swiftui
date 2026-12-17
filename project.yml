@@ -1,0 +1,62 @@
+name: YingJian
+options:
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "15.0"
+  defaultConfig: Debug
+
+packages:
+  MovieTrackerCore:
+    path: .
+
+configs:
+  Debug: debug
+  Release: release
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEVELOPMENT_TEAM: ""         # 填入你的 Apple Team ID
+
+targets:
+  YingJian:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: YingJian
+    dependencies:
+      - package: MovieTrackerCore
+        product: MovieTrackerCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.yingjian
+        PRODUCT_NAME: 影见
+        INFOPLIST_FILE: YingJian/Info.plist
+        CODE_SIGN_STYLE: Automatic
+    info:
+      path: YingJian/Info.plist
+      properties:
+        CFBundleName: 影见
+        CFBundleDisplayName: 影见
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UIApplicationSupportsIndirectInputEvents: true
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoads: false
+
+schemes:
+  YingJian:
+    build:
+      targets:
+        YingJian: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+    archive:
+      config: Release
