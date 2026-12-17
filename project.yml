@@ -18,7 +18,7 @@ settings:
     SWIFT_VERSION: "5.9"
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
-    DEVELOPMENT_TEAM: ""         # 填入你的 Apple Team ID
+    DEVELOPMENT_TEAM: W94G5B6VGC
 
 targets:
   YingJian:

@@ -30,7 +30,7 @@ struct SyncSettingsView: View {
                 } header: {
                     Text("WebDAV 服务器")
                 } footer: {
-                    Text("坚果云等请在网页端生成"应用密码"，不要填登录密码")
+                    Text("坚果云等请在网页端生成「应用密码」，不要填登录密码")
                         .font(.caption)
                 }
 

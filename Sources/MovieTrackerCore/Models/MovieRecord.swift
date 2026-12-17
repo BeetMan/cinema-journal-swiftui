@@ -52,8 +52,10 @@ public struct MovieRecord: Codable, Identifiable, Equatable, Sendable {
     }
 
     static func deriveYear(from date: String) -> Int {
-        guard let m = date.firstMatch(of: /^(\d{4})/)?.output.1,
-              let y = Int(m) else { return Calendar.current.component(.year, from: .now) }
+        let trimmed = date.trimmingCharacters(in: .whitespaces)
+        guard trimmed.count >= 4, let y = Int(trimmed.prefix(4)) else {
+            return Calendar.current.component(.year, from: .now)
+        }
         return y
     }
 }
