@@ -29,6 +29,19 @@ enum RecordDate {
         return calendar.date(from: DateComponents(year: p.year, month: p.month, day: d))
     }
 
+    /// 表单的日期选择器用：日未知时取当月 1 日
+    static func pickerDate(_ s: String) -> Date? {
+        guard let p = parts(s) else { return nil }
+        return calendar.date(from: DateComponents(year: p.year, month: p.month, day: p.day ?? 1))
+    }
+
+    /// 存储格式：2026.07.04；日未知时 2026.07.?
+    static func string(from date: Date, dayUnknown: Bool) -> String {
+        let c = calendar.dateComponents([.year, .month, .day], from: date)
+        let yearMonth = String(format: "%04ld.%02ld", c.year ?? 0, c.month ?? 0)
+        return dayUnknown ? yearMonth + ".?" : yearMonth + String(format: ".%02ld", c.day ?? 0)
+    }
+
     /// 海报墙上的短日期：12.20；日未知时为「12 月」
     static func short(_ s: String) -> String {
         guard let p = parts(s) else { return s }
@@ -106,4 +119,18 @@ extension MovieRecord {
     var daysFromToday: Int? { RecordDate.daysFromToday(date) }
 
     var isUpcoming: Bool { (daysFromToday ?? -1) > 0 }
+
+    /// TMDB 片名与本地不同时附上，再加上映年份
+    func tmdbCaption(_ match: PosterMatch?) -> String? {
+        guard let match else { return nil }
+        var parts: [String] = []
+        if match.title != title { parts.append(match.title) }
+        if let year = match.year { parts.append("\(year) 年上映") }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// 地区 · 影厅 · 座位，空的跳过
+    var placeLine: String {
+        [region, hall, seat].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 }

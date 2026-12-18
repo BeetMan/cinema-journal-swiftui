@@ -1,0 +1,310 @@
+import Foundation
+
+/// 识别电影票用的视觉模型服务商（OpenAI 兼容接口），与网页版 src/lib/vision.ts 的 PROVIDERS 一致
+public struct VisionProvider: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let name: String
+    /// 不含 /chat/completions
+    public let baseURL: URL
+    /// 申请 Key 的控制台
+    public let console: String
+    public let defaultModel: String
+    /// 设置页的模型联想（要能看图）
+    public let models: [String]
+
+    public static let moonshot = VisionProvider(
+        id: "moonshot",
+        name: "Moonshot（Kimi）",
+        baseURL: URL(string: "https://api.moonshot.cn/v1")!,
+        console: "platform.moonshot.cn",
+        defaultModel: "kimi-k2.7-code",
+        models: [
+            "kimi-k2.7-code",
+            "kimi-k3",
+            "moonshot-v1-128k-vision-preview",
+            "moonshot-v1-32k-vision-preview",
+            "moonshot-v1-8k-vision-preview",
+            "kimi-thinking-preview",
+        ]
+    )
+
+    public static let deepseek = VisionProvider(
+        id: "deepseek",
+        name: "DeepSeek",
+        baseURL: URL(string: "https://api.deepseek.com/v1")!,
+        console: "platform.deepseek.com",
+        defaultModel: "deepseek-v4-flash-vision-exp",
+        models: ["deepseek-v4-flash-vision-exp"]
+    )
+
+    public static let all = [moonshot, deepseek]
+
+    /// 找不到时用第一个（与网页版 getProvider 一致）
+    public static func find(_ id: String?) -> VisionProvider {
+        all.first { $0.id == id } ?? moonshot
+    }
+}
+
+/// 从票面认出来的字段；认不出的字符串为空，票价、备注、特效厅为 nil
+public struct TicketDraft: Equatable, Sendable {
+    public var title = ""
+    /// 已补零的 YYYY.MM.DD
+    public var date = ""
+    public var format = "2D"
+    public var cinema = ""
+    public var hall = ""
+    public var seat = ""
+    public var price: Double?
+    public var currency = "CNY"
+    public var note: String?
+    public var special: String?
+
+    public init() {}
+
+    /// 填上了哪些栏，提示用（与网页版的提示一致）
+    public var filledFields: [String] {
+        var filled: [String] = []
+        if !title.isEmpty { filled.append("片名") }
+        if !date.isEmpty { filled.append("日期") }
+        if !cinema.isEmpty { filled.append("影院") }
+        if !hall.isEmpty { filled.append("影厅") }
+        if !seat.isEmpty { filled.append("座位") }
+        if price != nil { filled.append("票价") }
+        if special != nil { filled.append("特效厅") }
+        if note != nil { filled.append("备注") }
+        return filled
+    }
+}
+
+public enum TicketReaderError: LocalizedError, Equatable {
+    case missingKey
+    case invalidKey(provider: String)
+    case modelNotFound(model: String, suggestion: String)
+    case http(status: Int, message: String)
+    case noResult
+    case unparsable
+
+    public var errorDescription: String? {
+        switch self {
+        case .missingKey: "还没填 AI 识别的 API Key"
+        case .invalidKey(let provider): "\(provider) API Key 无效，请检查设置"
+        case .modelNotFound(let model, let suggestion):
+            "模型「\(model)」不存在或当前 Key 无权限，请到设置中更换模型（如 \(suggestion)）"
+        case .http(let status, let message): "识别请求失败（\(status)）\(message)"
+        case .noResult: "模型未返回有效结果，请换一张更清晰的截图"
+        case .unparsable: "结果解析失败，请重试"
+        }
+    }
+}
+
+/// 把取票截图发给视觉模型，认出片名、日期、影院等。请求和解析规则与网页版 extractFromImage 一致
+public struct TicketReader: Sendable {
+    public let provider: VisionProvider
+    let apiKey: String
+    let model: String
+    let session: URLSession
+
+    /// 实际用的模型：没填时是服务商的默认模型
+    public var modelName: String { model }
+    public var hasKey: Bool { !apiKey.isEmpty }
+
+    public init(provider: VisionProvider, apiKey: String, model: String, session: URLSession = .shared) {
+        self.provider = provider
+        self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.model = model.isEmpty ? provider.defaultModel : model
+        self.session = session
+    }
+
+    /// jpeg：压缩好的图片（网页版是最长边 1600、质量 0.92）
+    public func read(jpeg: Data, today: Date = .now) async throws -> TicketDraft {
+        guard !apiKey.isEmpty else { throw TicketReaderError.missingKey }
+        // 部分新模型（K2.7 Code / K3 / thinking 系）锁死 temperature=1，直接发 1；
+        // 其余模型先带 0.1，服务端明确说 temperature 不支持时再用 1 重试
+        let locked = Self.temperatureLocked(model)
+        var (data, status) = try await send(jpeg, today: today, temperature: locked ? 1 : 0.1)
+        if status == 400, !locked {
+            if Self.text(data).range(of: "temperature", options: .caseInsensitive) != nil {
+                (data, status) = try await send(jpeg, today: today, temperature: 1)
+            } else {
+                throw TicketReaderError.http(status: 400, message: Self.snippet(data))
+            }
+        }
+        if status == 401 { throw TicketReaderError.invalidKey(provider: provider.name) }
+        if status == 404 { throw TicketReaderError.modelNotFound(model: model, suggestion: provider.defaultModel) }
+        guard (200..<300).contains(status) else {
+            throw TicketReaderError.http(status: status, message: Self.snippet(data))
+        }
+        return try Self.parseDraft(Self.content(of: data))
+    }
+
+    /// 检查 Key：列出这个 Key 能用的模型（不花额度）
+    public func availableModels() async throws -> [String] {
+        guard !apiKey.isEmpty else { throw TicketReaderError.missingKey }
+        var request = URLRequest(url: provider.baseURL.appendingPathComponent("models"))
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.timeoutInterval = 20
+        let (data, response) = try await session.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { throw TicketReaderError.invalidKey(provider: provider.name) }
+        guard (200..<300).contains(status) else {
+            throw TicketReaderError.http(status: status, message: Self.snippet(data))
+        }
+        return try Self.parseModels(data)
+    }
+
+    // MARK: - 请求
+
+    private func send(_ jpeg: Data, today: Date, temperature: Double) async throws -> (Data, Int) {
+        let request = try Self.chatRequest(
+            provider: provider, apiKey: apiKey, model: model,
+            jpeg: jpeg, prompt: Self.prompt(today: today), temperature: temperature
+        )
+        let (data, response) = try await session.data(for: request)
+        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    static func chatRequest(
+        provider: VisionProvider, apiKey: String, model: String,
+        jpeg: Data, prompt: String, temperature: Double
+    ) throws -> URLRequest {
+        struct Body: Encodable {
+            struct Message: Encodable {
+                let role: String
+                let content: [Part]
+            }
+            struct Part: Encodable {
+                struct ImageURL: Encodable { let url: String }
+                let type: String
+                var text: String?
+                var image_url: ImageURL?
+            }
+            let model: String
+            let temperature: Double
+            let messages: [Message]
+        }
+        let body = Body(model: model, temperature: temperature, messages: [
+            .init(role: "user", content: [
+                .init(type: "image_url", image_url: .init(url: "data:image/jpeg;base64," + jpeg.base64EncodedString())),
+                .init(type: "text", text: prompt),
+            ]),
+        ])
+        var request = URLRequest(url: provider.baseURL.appendingPathComponent("chat/completions"))
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        // 看图的模型慢，思考型的更慢
+        request.timeoutInterval = 120
+        request.httpBody = try JSONEncoder().encode(body)
+        return request
+    }
+
+    static func temperatureLocked(_ model: String) -> Bool {
+        model.range(of: #"thinking|k2\.\d|k3"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// 与网页版的 PROMPT 一致，另外告诉模型今天的日期，票面只有月日时好推断年份
+    static func prompt(today: Date) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let c = calendar.dateComponents([.year, .month, .day], from: today)
+        let todayText = "\(c.year ?? 0) 年 \(c.month ?? 0) 月 \(c.day ?? 0) 日"
+        return """
+        这是一张电影取票/购票页面的截图（可能来自淘票票、猫眼、影院小程序或取票机照片）。请提取观影信息，严格只输出 JSON，不要输出任何其他文字：
+
+        {
+          "title": "影片名（字符串）",
+          "date": "放映日期，格式 YYYY.MM.DD（月日不足两位补零），如 2026.03.15（字符串）",
+          "format": "影片拷贝版本，优先从这些值中选：\(formatOptions.joined(separator: "、"))（字符串）",
+          "cinema": "影院全称，含分店名（字符串）",
+          "hall": "影厅名称（字符串）",
+          "seat": "座位，如 5排13座；多张票用空格分隔（字符串）",
+          "price": "实际支付总价的数字，不含货币符号；截图中只有积分/通兑/兑换码而无金额时填 null",
+          "currency": "price 的币种代码，从 \(supportedCurrencies.joined(separator: "、")) 中选；人民币填 CNY，港币填 HKD，以此类推；无法确定填 CNY",
+          "note": "有价值的信息：点映、路演、观影团、国语配音等，没有则填 null",
+          "special": "特效厅标注，仅当影厅为特效厅时填写，优先从这些值中选：\(specialHallOptions.joined(separator: "、"))；普通厅填 null"
+        }
+
+        注意：
+        - date 是放映日期，不是购票日期；只有月日没有年份时，结合截图中的购票时间或当前年份推断（今天是 \(todayText)）
+        - format 注意区分新旧标注：票面写「杜比影院」也按新标注填「杜比视界 2D / 杜比视界 3D」
+        - 无法确定的字段：字符串填 ""，price/note/special 填 null
+        """
+    }
+
+    // MARK: - 解析
+
+    static func content(of data: Data) throws -> String {
+        struct Response: Decodable {
+            struct Choice: Decodable {
+                struct Message: Decodable { let content: String? }
+                let message: Message?
+            }
+            let choices: [Choice]?
+        }
+        guard let response = try? JSONDecoder().decode(Response.self, from: data) else {
+            throw TicketReaderError.noResult
+        }
+        return response.choices?.first?.message?.content ?? ""
+    }
+
+    /// 模型的回答里取出 JSON（可能包在 ``` 里，前后带说明文字）
+    static func parseDraft(_ content: String) throws -> TicketDraft {
+        let cleaned = content
+            .replacingOccurrences(of: #"```(?:json)?"#, with: "", options: [.regularExpression, .caseInsensitive])
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let start = cleaned.firstIndex(of: "{"), let end = cleaned.lastIndex(of: "}"), start < end else {
+            throw TicketReaderError.noResult
+        }
+        guard let object = try? JSONSerialization.jsonObject(with: Data(cleaned[start...end].utf8)) as? [String: Any] else {
+            throw TicketReaderError.unparsable
+        }
+        func string(_ key: String) -> String {
+            (object[key] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        }
+        var draft = TicketDraft()
+        draft.title = string("title")
+        draft.date = normalizeDate(string("date"))
+        draft.format = string("format").isEmpty ? "2D" : string("format")
+        draft.cinema = string("cinema")
+        draft.hall = string("hall")
+        draft.seat = string("seat")
+        draft.price = price(object["price"])
+        let currency = string("currency").uppercased()
+        draft.currency = supportedCurrencies.contains(currency) ? currency : "CNY"
+        draft.note = string("note").isEmpty ? nil : string("note")
+        draft.special = string("special").isEmpty ? nil : string("special")
+        return draft
+    }
+
+    /// 票价：数字；也接受「45.9」「¥45」「120元」这样的字符串（网页版只认数字）
+    static func price(_ value: Any?) -> Double? {
+        var number: Double?
+        if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
+            number = n.doubleValue
+        } else if let s = value as? String {
+            let halfwidth = s.applyingTransform(.fullwidthToHalfwidth, reverse: false) ?? s
+            if let match = halfwidth.range(of: #"\d+(\.\d+)?"#, options: .regularExpression) {
+                number = Double(halfwidth[match])
+            }
+        }
+        guard let number, number.isFinite, number >= 0 else { return nil }
+        return number
+    }
+
+    static func parseModels(_ data: Data) throws -> [String] {
+        struct Response: Decodable {
+            struct Model: Decodable { let id: String }
+            let data: [Model]?
+        }
+        return (try JSONDecoder().decode(Response.self, from: data).data ?? []).map(\.id)
+    }
+
+    private static func text(_ data: Data) -> String {
+        String(decoding: data, as: UTF8.self)
+    }
+
+    private static func snippet(_ data: Data) -> String {
+        String(text(data).prefix(120))
+    }
+}

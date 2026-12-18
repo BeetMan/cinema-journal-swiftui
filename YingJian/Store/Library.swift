@@ -18,6 +18,12 @@ struct Library {
     let cinemaCount: Int
     let regionCount: Int
 
+    /// 录入表单的联想（按出现次数排序，与网页版一致）
+    let cinemas: [String]
+    let regions: [String]
+    let regionByCinema: [String: String]
+    private let hallsByCinema: [String: [String]]
+
     private let byID: [String: MovieRecord]
     private let ordinals: [String: Int]
     private let yearOrdinals: [String: Int]
@@ -62,8 +68,21 @@ struct Library {
             )
         }
 
-        cinemaCount = Set(sorted.map(\.cinema).filter { !$0.isEmpty }).count
-        regionCount = Set(sorted.map(\.region).filter { !$0.isEmpty }).count
+        // 与影院总览同一口径：「?」不算一家影院，它的「未知」也不算一座城市
+        let knownCinema = sorted.filter { !isUnknownCinema($0.cinema) }
+        cinemaCount = Set(knownCinema.map(\.cinema)).count
+        regionCount = Set(knownCinema.map(\.region).filter { !$0.isEmpty }).count
+
+        // 按存储顺序统计，次数相同时的先后与网页版一致
+        let stored = payload.records
+        cinemas = rankedValues(stored.map(\.cinema).filter { $0 != "?" && $0 != "？" })
+        regions = rankedValues(stored.map(\.region))
+        regionByCinema = learnRegionMap(stored)
+        var hallLists: [String: [String]] = [:]
+        for r in stored where !r.cinema.isEmpty && !r.hall.isEmpty {
+            hallLists[r.cinema, default: []].append(r.hall)
+        }
+        hallsByCinema = hallLists.mapValues { rankedValues($0) }
 
         posters = payload.posters
         var byTitle: [String: [(year: Int, match: PosterMatch?)]] = [:]
@@ -80,14 +99,58 @@ struct Library {
     }
 
     func record(id: String) -> MovieRecord? { byID[id] }
+    func halls(for cinema: String) -> [String] { hallsByCinema[cinema] ?? [] }
+
+    /// 疑似重复：同片名同日期。可能是误录，也可能是同一天二刷，由用户确认
+    func duplicate(title: String, date: String) -> MovieRecord? {
+        records.first {
+            $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == title && normalizeDate($0.date) == date
+        }
+    }
     func ordinal(of id: String) -> Int? { ordinals[id] }
     func yearOrdinal(of id: String) -> Int? { yearOrdinals[id] }
 
     /// 与网页版 findPoster 一致：先按「片名|年份」找，再找同名的其他年份
     func poster(for r: MovieRecord) -> PosterMatch? {
         if let entry = posters["\(r.title)|\(r.year)"] { return entry.match }
-        // 网页版取第一个同名键；字典无序，这里取年份最接近的，结果固定
-        return postersByTitle[r.title]?.min { abs($0.year - r.year) < abs($1.year - r.year) }?.match
+        // 网页版取第一个同名键；字典无序，这里取年份最接近的（一样近取早的），与 findPosterEntry 一致
+        return postersByTitle[r.title]?.min {
+            abs($0.year - r.year) != abs($1.year - r.year) ? abs($0.year - r.year) < abs($1.year - r.year) : $0.year < $1.year
+        }?.match
+    }
+
+    /// 一部片的海报（用最早观看的年份找）
+    func poster(forTitle title: String) -> PosterMatch? {
+        records.last { $0.title == title }.flatMap { poster(for: $0) }
+    }
+
+    /// 同名的记录数
+    func count(ofTitle title: String) -> Int {
+        records.reduce(0) { $0 + ($1.title == title ? 1 : 0) }
+    }
+
+    func records(atCinema name: String) -> [MovieRecord] {
+        records.filter { $0.cinema == name }
+    }
+
+    /// 每家影院的概况，去得多的在前
+    func cinemaSummaries() -> [CinemaSummary] {
+        var groups: [String: [MovieRecord]] = [:]
+        for r in records where !r.cinema.isEmpty { groups[r.cinema, default: []].append(r) }
+        return groups.map { name, rs in
+            // records 是新 → 旧
+            CinemaSummary(
+                name: name,
+                chain: cinemaChain(name),
+                region: rankedValues(rs.map(\.region)).first ?? "",
+                visits: rs.count,
+                firstDate: rs.last?.date ?? "",
+                lastDate: rs.first?.date ?? "",
+                spend: rs.reduce(0) { $0 + (approxCNY(price: $1.price, currency: $1.currency) ?? 0) },
+                formats: rankedValues(rs.map(\.category).filter { $0 != "其他" })
+            )
+        }
+        .sorted { $0.visits != $1.visits ? $0.visits > $1.visits : $0.lastDate > $1.lastDate }
     }
 
     /// 首页主卡：最近的一场待看；没有待看就是最近看过的一场
@@ -97,5 +160,13 @@ struct Library {
             return (r, d)
         }
         return upcoming.min { $0.days < $1.days }?.record ?? records.first { !$0.isUpcoming }
+    }
+
+    /// 宽屏首页的轮播：待看的场次（近的在前），接着是最近看过的，最多 8 张
+    var highlights: [MovieRecord] {
+        let upcoming = records.filter(\.isUpcoming)
+            .sorted { ($0.daysFromToday ?? 0) < ($1.daysFromToday ?? 0) }
+        let past = records.lazy.filter { !$0.isUpcoming }.prefix(8)
+        return Array((upcoming + past).prefix(8))
     }
 }

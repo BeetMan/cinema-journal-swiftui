@@ -37,11 +37,14 @@ targets:
         PRODUCT_NAME: 影见
         INFOPLIST_FILE: YingJian/Info.plist
         CODE_SIGN_STYLE: Automatic
+        # 临时图标，由 scripts/placeholder-icon.swift 生成
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: YingJian/Info.plist
       properties:
         CFBundleName: 影见
         CFBundleDisplayName: 影见
+        NSCameraUsageDescription: 拍下纸质电影票，自动识别片名、场次和座位
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

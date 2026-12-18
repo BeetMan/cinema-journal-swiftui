@@ -1,68 +1,90 @@
 import Foundation
 
-public struct TMDBMovie: Codable, Identifiable, Sendable {
-    public let id: Int
-    public let title: String
-    public let originalTitle: String
-    public let releaseDate: String?
-    public let posterPath: String?
-
-    enum CodingKeys: String, CodingKey {
-        case id, title
-        case originalTitle = "original_title"
-        case releaseDate   = "release_date"
-        case posterPath    = "poster_path"
-    }
-
-    public var releaseYear: Int? {
-        guard let d = releaseDate, d.count >= 4 else { return nil }
-        return Int(d.prefix(4))
-    }
-}
-
-public enum TMDBError: Error {
+public enum TMDBError: LocalizedError, Equatable {
     case invalidAPIKey
-    case networkError(Error)
-    case decodingError(Error)
+    case http(Int)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidAPIKey: "TMDB Key 无效，请检查后重新填写"
+        case .http(let status): "TMDB 请求失败（HTTP \(status)）"
+        }
+    }
 }
 
+/// TMDB 影片搜索，与网页版 src/lib/tmdb.ts 的 searchMovie 一致（同样直连 api.tmdb.org）
 public struct TMDBClient: Sendable {
-    private let apiKey: String
-    private let language: String
+    static let searchURL = URL(string: "https://api.tmdb.org/3/search/movie")!
 
-    public init(apiKey: String, language: String = "zh-CN") {
+    let apiKey: String
+    let session: URLSession
+
+    public init(apiKey: String, session: URLSession = .shared) {
         self.apiKey = apiKey
-        self.language = language
+        self.session = session
     }
 
-    // MARK: - Search
+    /// 按片名（和年份）搜索，最多返回 8 个候选
+    public func search(title: String, year: Int?) async throws -> [PosterMatch] {
+        let url = Self.searchRequestURL(apiKey: apiKey, title: title, year: year)
+        let (data, response) = try await session.data(from: url)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { throw TMDBError.invalidAPIKey }
+        guard (200..<300).contains(status) else { throw TMDBError.http(status) }
+        return try Self.parseSearch(data, fallbackTitle: title)
+    }
 
-    public func search(query: String, year: Int? = nil) async throws -> [TMDBMovie] {
-        var items: [URLQueryItem] = [
-            .init(name: "api_key", value: apiKey),
-            .init(name: "query", value: query),
-            .init(name: "language", value: language),
+    /// 检查 Key：请求一次配置接口，Key 无效时抛 invalidAPIKey
+    public func checkKey() async throws {
+        let (_, response) = try await session.data(from: Self.configurationRequestURL(apiKey: apiKey))
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 401 { throw TMDBError.invalidAPIKey }
+        guard (200..<300).contains(status) else { throw TMDBError.http(status) }
+    }
+
+    static func configurationRequestURL(apiKey: String) -> URL {
+        var comps = URLComponents(string: "https://api.tmdb.org/3/configuration")!
+        comps.queryItems = [URLQueryItem(name: "api_key", value: apiKey)]
+        return comps.url!
+    }
+
+    static func searchRequestURL(apiKey: String, title: String, year: Int?) -> URL {
+        var comps = URLComponents(url: searchURL, resolvingAgainstBaseURL: false)!
+        var items = [
+            URLQueryItem(name: "api_key", value: apiKey),
+            URLQueryItem(name: "query", value: title),
         ]
-        if let year { items.append(.init(name: "year", value: "\(year)")) }
-
-        var comps = URLComponents(string: "https://api.themoviedb.org/3/search/movie")!
+        if let year { items.append(URLQueryItem(name: "year", value: String(year))) }
+        items.append(URLQueryItem(name: "language", value: "zh-CN"))
         comps.queryItems = items
-        guard let url = comps.url else { throw TMDBError.invalidAPIKey }
-
-        let (data, response) = try await URLSession.shared.data(from: url)
-        if (response as? HTTPURLResponse)?.statusCode == 401 { throw TMDBError.invalidAPIKey }
-
-        struct SearchResponse: Decodable { let results: [TMDBMovie] }
-        return try JSONDecoder().decode(SearchResponse.self, from: data).results
+        // URLComponents 不转义「+」，服务器会把它当成空格
+        comps.percentEncodedQuery = comps.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return comps.url!
     }
 
-    // MARK: - Poster URL
-
-    public func posterURL(path: String, size: PosterSize = .w342) -> URL {
-        URL(string: "https://image.tmdb.org/t/p/\(size.rawValue)\(path)")!
+    static func parseSearch(_ data: Data, fallbackTitle: String) throws -> [PosterMatch] {
+        struct Response: Decodable {
+            let results: [Result]?
+        }
+        struct Result: Decodable {
+            let id: Int
+            let title: String?
+            let poster_path: String?
+            let release_date: String?
+        }
+        let results = try JSONDecoder().decode(Response.self, from: data).results ?? []
+        return results.prefix(8).map { r in
+            PosterMatch(
+                id: r.id,
+                poster: r.poster_path,
+                title: r.title ?? fallbackTitle,
+                year: r.release_date.flatMap { $0.isEmpty ? nil : Int($0.prefix(4)) }
+            )
+        }
     }
+}
 
-    public enum PosterSize: String {
-        case w185, w342, w500, w780, original
-    }
+/// 自动匹配取第一个有海报的候选，都没有海报就取第一个（与网页版 pickBest 一致）
+public func pickBestPoster(_ candidates: [PosterMatch]) -> PosterMatch? {
+    candidates.first { !($0.poster ?? "").isEmpty } ?? candidates.first
 }

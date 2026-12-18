@@ -13,11 +13,32 @@ final class MovieStore {
     private(set) var lastSyncDate: Date?
     private(set) var syncError: Error?
 
+    /// TMDB API Key（存钥匙串）；有 Key 时自动给缺海报的影片匹配海报
+    private(set) var tmdbKey: String
+    private(set) var posterError: TMDBError?
+    /// 排队或正在搜索的海报
+    private(set) var matchingPosterKeys: Set<String> = []
+    /// OMDb API Key（存钥匙串）；有 Key 时详情页显示 IMDb、烂番茄、Metacritic 评分
+    private(set) var omdbKey: String
+
+    /// 详情页的影片资料和评分（只缓存在本机）
+    let filmInfo = FilmInfoStore()
+
+    /// 整理工具的候选：影院合并、片名纠错。数据变了才重算
+    private(set) var cleanup: CleanupReport?
+    private var cleanupKey: String?
+    /// 数据每变一次加一，页面用它判断要不要重算
+    private(set) var revision = 0
+
     private let local = LocalStore.appDefault
     private let configStore = SyncConfigStore()
+    private let tmdbKeyItem = KeychainItem(service: "app.yingjian.tmdb", account: "apiKey")
+    private let omdbKeyItem = KeychainItem(service: "app.yingjian.omdb", account: "apiKey")
     private var lastSyncedKey: String?
     private var lastAutoPull: Date?
     private var autoSyncTask: Task<Void, Never>?
+    private var posterQueue: [PosterJob] = []
+    private var posterWorkers = 0
 
     private static let lastSyncKey = "lastSyncDate"
 
@@ -26,6 +47,8 @@ final class MovieStore {
         payload = loaded
         library = Library(payload: loaded)
         syncConfig = configStore.load()
+        tmdbKey = tmdbKeyItem.read().flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        omdbKey = omdbKeyItem.read().flatMap { String(data: $0, encoding: .utf8) } ?? ""
         lastSyncDate = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Date
     }
 
@@ -33,13 +56,37 @@ final class MovieStore {
 
     // MARK: - Mutations
 
-    func add(_ record: MovieRecord) {
-        var r = record
+    /// 新增一条。地区留空时按这家影院去过的地区补上（与网页版一致）
+    func add(_ draft: MovieRecord) {
+        var r = draft
+        r.id = UUID().uuidString.lowercased()
+        r.year = MovieRecord.deriveYear(from: r.date)
+        if r.region.isEmpty { r.region = library.regionByCinema[r.cinema] ?? "" }
         r.updatedAt = now()
         var next = payload
         next.records.append(r)
         apply(next)
         changed()
+        matchMissingPosters()
+    }
+
+    func update(_ draft: MovieRecord) {
+        guard let index = payload.records.firstIndex(where: { $0.id == draft.id }) else { return }
+        let current = payload.records[index]
+        var r = draft
+        r.year = MovieRecord.deriveYear(from: r.date)
+        if r.region.isEmpty {
+            r.region = learnRegionMap(payload.records.filter { $0.id != r.id })[r.cinema] ?? ""
+        }
+        r.updatedAt = current.updatedAt
+        // 没改内容就不动，免得白白触发一次同步
+        guard r != current else { return }
+        r.updatedAt = now()
+        var next = payload
+        next.records[index] = r
+        apply(next)
+        changed()
+        matchMissingPosters()
     }
 
     func delete(id: String) {
@@ -48,6 +95,65 @@ final class MovieStore {
         next.tombstones.append(Tombstone(id: id, deletedAt: now()))
         apply(next)
         changed()
+    }
+
+    // MARK: - 整理（只改已有字段，各版本照常同步）
+
+    /// 几家影院合成一个名字，或给一家影院改名；返回改动的记录数
+    @discardableResult
+    func renameCinemas(_ names: Set<String>, to newName: String) -> Int {
+        commit(records: renamingCinemas(payload.records, names, to: newName, now: now()))
+    }
+
+    /// 一家影院所有记录的城市
+    @discardableResult
+    func setRegion(_ region: String, forCinema cinema: String) -> Int {
+        commit(records: settingRegion(payload.records, cinema: cinema, to: region, now: now()))
+    }
+
+    /// 一部片的所有记录改片名，海报跟着走；新片名没有海报时会重新匹配
+    @discardableResult
+    func renameTitle(_ old: String, to newTitle: String) -> Int {
+        let next = renamingTitle(payload, from: old, to: newTitle, now: now())
+        let count = zip(payload.records, next.records).filter { $0.title != $1.title }.count
+        guard count > 0 else { return 0 }
+        apply(next)
+        changed()
+        matchMissingPosters()
+        return count
+    }
+
+    /// 手动指定一部片匹配的影片（换海报）；nil 表示不匹配任何影片
+    func setPoster(_ match: PosterMatch?, forTitle title: String) {
+        apply(settingPoster(payload, title: title, match: match, now: now()))
+        changed()
+    }
+
+    /// 打开工具箱等页面时调用；在后台算，几百部片也不卡界面
+    func refreshCleanup() async {
+        let key = syncPayloadKey(payload)
+        guard key != cleanupKey else { return }
+        let (records, posters) = (payload.records, payload.posters)
+        let report = await Task.detached(priority: .userInitiated) {
+            CleanupReport(
+                cinemaMerges: cinemaMergeSuggestions(records),
+                titles: titleReport(records: records, posters: posters)
+            )
+        }.value
+        // 算的时候数据又变了：这份结果已经过时，等下一次
+        guard key == syncPayloadKey(payload) else { return }
+        cleanup = report
+        cleanupKey = key
+    }
+
+    private func commit(records: [MovieRecord]) -> Int {
+        let count = zip(payload.records, records).filter { $0.updatedAt != $1.updatedAt }.count
+        guard count > 0 else { return 0 }
+        var next = payload
+        next.records = records
+        apply(next)
+        changed()
+        return count
     }
 
     // MARK: - Sync
@@ -74,14 +180,88 @@ final class MovieStore {
         } catch {
             syncError = error
         }
+        // 别的设备新加的影片可能还没海报
+        matchMissingPosters()
     }
 
     /// 启动和回到前台时拉取远端改动；下拉控制中心等也会触发，60 秒内拉过就跳过
     func autoSyncOnActive() {
+        matchMissingPosters()
         guard syncConfig?.autoSync == true else { return }
         if let lastAutoPull, Date().timeIntervalSince(lastAutoPull) < 60 { return }
         lastAutoPull = Date()
         scheduleAutoSync(after: .zero, force: true)
+    }
+
+    // MARK: - Posters
+
+    func saveTMDBKey(_ key: String) throws {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != tmdbKey else { return }
+        if trimmed.isEmpty {
+            tmdbKeyItem.delete()
+        } else {
+            try tmdbKeyItem.write(Data(trimmed.utf8))
+        }
+        tmdbKey = trimmed
+        posterError = nil
+        matchMissingPosters()
+    }
+
+    func saveOMDbKey(_ key: String) throws {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != omdbKey else { return }
+        if trimmed.isEmpty {
+            omdbKeyItem.delete()
+        } else {
+            try omdbKeyItem.write(Data(trimmed.utf8))
+        }
+        omdbKey = trimmed
+        filmInfo.omdbKeyChanged()
+    }
+
+    /// 给缺海报的影片排队搜索（同时最多 3 个请求，与网页版一致）；没填 Key 或 Key 无效时不动作
+    func matchMissingPosters() {
+        guard !tmdbKey.isEmpty, posterError != .invalidAPIKey else { return }
+        for job in postersToMatch(records: payload.records, posters: payload.posters)
+        where !matchingPosterKeys.contains(job.key) {
+            matchingPosterKeys.insert(job.key)
+            posterQueue.append(job)
+        }
+        pumpPosterQueue()
+    }
+
+    private func pumpPosterQueue() {
+        while posterWorkers < 3, !posterQueue.isEmpty {
+            let job = posterQueue.removeFirst()
+            let client = TMDBClient(apiKey: tmdbKey)
+            posterWorkers += 1
+            Task {
+                do {
+                    let candidates = try await client.search(title: job.title, year: job.year)
+                    setAutoPoster(pickBestPoster(candidates), for: job.key)
+                } catch TMDBError.invalidAPIKey {
+                    for queued in posterQueue { matchingPosterKeys.remove(queued.key) }
+                    posterQueue.removeAll()
+                    posterError = .invalidAPIKey
+                } catch {
+                    // 网络等错误不写入，下次打开时再试（与网页版一致）
+                }
+                posterWorkers -= 1
+                matchingPosterKeys.remove(job.key)
+                pumpPosterQueue()
+            }
+        }
+    }
+
+    /// 自动匹配的结果：已有条目（比如别的设备同步来的）不覆盖；
+    /// updatedAt 记 0，任何设备上手动换的海报都能在合并时胜出（与网页版一致）
+    private func setAutoPoster(_ match: PosterMatch?, for key: String) {
+        guard payload.posters[key] == nil else { return }
+        var next = payload
+        next.posters[key] = PosterEntry(match: match, updatedAt: 0)
+        apply(next)
+        changed()
     }
 
     // MARK: - Private
@@ -89,6 +269,7 @@ final class MovieStore {
     private func apply(_ next: SyncPayload) {
         payload = next
         library = Library(payload: next)
+        revision += 1
     }
 
     /// 与网页版一致：编辑后防抖 5 秒自动推送

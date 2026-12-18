@@ -1,50 +1,92 @@
 import SwiftUI
 import MovieTrackerCore
 
-/// 首页：刊头 + 最近一场 + 按年份分组的海报墙
+/// 首页：刊头 + 最近一场（宽屏是轮播大卡）+ 按年份分组的海报墙或票根卡片，右侧是时间轴
 struct HomeView: View {
     @Environment(MovieStore.self) private var store
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @AppStorage(HomeLayout.storageKey) private var layout = HomeLayout.wall
     let zoom: Namespace.ID
+    let play: (Screening) -> Void
 
     @State private var pendingDelete: MovieRecord?
+    @State private var editing: MovieRecord?
+    @State private var tracker = FeedTracker()
+    /// 内容区宽度，决定一行排几个
+    @State private var contentWidth: CGFloat = 0
+    /// 导航栏挡住的高度：跨过这条线的那一行算顶部
 
-    private let columns = [GridItem(.adaptive(minimum: 104, maximum: 170), spacing: 14, alignment: .top)]
+    /// iPad、Duo 展开时为宽屏
+    private var wide: Bool { sizeClass == .regular }
+
+    /// 一行几个：海报墙按最小宽度能放几个放几个；票根卡片窄屏一行一张
+    private var columns: Int {
+        let measured = switch layout {
+        case .wall: HomeFeed.columns(width: contentWidth, minimum: wide ? 150 : 104, spacing: spacing)
+        case .tickets: wide ? HomeFeed.columns(width: contentWidth, minimum: 380, spacing: spacing) : 1
+        }
+        // 还没量到宽度时先按常见屏幕估一个
+        if measured > 0 { return measured }
+        return layout == .tickets ? (wide ? 2 : 1) : (wide ? 5 : 3)
+    }
+
+    private var spacing: CGFloat {
+        switch layout {
+        case .wall: wide ? 18 : 14
+        case .tickets: 18
+        }
+    }
+
+    private var rowSpacing: CGFloat { layout == .wall ? 22 : 18 }
 
     var body: some View {
         let library = store.library
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                Masthead(library: library)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 4)
+        let feed = HomeFeed(sections: library.sections, columns: columns)
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    Masthead(library: library, wide: wide)
+                        .padding(.horizontal, wide ? 24 : 20)
+                        .padding(.top, 4)
+                        .reportsTopRow(HomeFeed.topID, first: true, to: tracker)
+                        // id 要放在最外层：懒加载还没排出来时，scrollTo 只认得这一层的 id
+                        .id(HomeFeed.topID)
 
-                if let featured = library.featured {
-                    let source = "featured-\(featured.id)"
-                    NavigationLink(value: DetailRoute(recordID: featured.id, sourceID: source)) {
-                        FeaturedCard(record: featured, match: library.poster(for: featured))
+                    hero(library)
+                        .reportsTopRow(HomeFeed.heroID, to: tracker)
+                        .id(HomeFeed.heroID)
+
+                    ForEach(feed.rows) { row in
+                        rowView(row, library: library)
+                            .reportsTopRow(row.id, to: tracker)
                     }
-                    .buttonStyle(.plain)
-                    .zoomSource(source, in: zoom)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 24)
+
+                    // 紧跟最后一行的标记：它露出来，最后一行就整个看得见了，列表到底
+                    Color.clear
+                        .frame(height: 1)
+                        .reportsBottom(to: tracker)
                 }
-
-                ForEach(library.sections) { section in
-                    YearHeader(section: section)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 36)
-                        .padding(.bottom, 16)
-                    LazyVGrid(columns: columns, alignment: .leading, spacing: 22) {
-                        ForEach(section.records) { record in
-                            tile(record, match: library.poster(for: record))
-                        }
+                .padding(.bottom, 40)
+            }
+            // 时间轴代替系统滚动条
+            .scrollIndicators(.hidden)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width - 32 } action: { contentWidth = $0 }
+            .overlay {
+                if feed.rows.count > 12 {
+                    TimeScrubber(feed: feed, tracker: tracker) { mark in
+                        proxy.scrollTo(mark.rowID, anchor: .top)
                     }
-                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 16)
                 }
             }
-            .padding(.bottom, 40)
         }
         .background(Palette.background)
+        // 配好同步后可以下拉同步
+        .refreshable(enabled: store.syncConfig != nil) { await store.syncNow() }
+        .sheet(item: $editing) { record in
+            RecordFormView(editing: record)
+        }
         .confirmationDialog(
             "删除这条记录？",
             isPresented: Binding(get: { pendingDelete != nil }, set: { if !$0 { pendingDelete = nil } }),
@@ -57,14 +99,103 @@ struct HomeView: View {
         }
     }
 
-    private func tile(_ record: MovieRecord, match: PosterMatch?) -> some View {
+    @ViewBuilder
+    private func hero(_ library: Library) -> some View {
+        if wide {
+            let slides = library.highlights
+            if !slides.isEmpty {
+                HeroCarousel(slides: slides, library: library, zoom: zoom)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 28)
+            }
+        } else if let featured = library.featured {
+            let source = "featured-\(featured.id)"
+            NavigationLink(value: DetailRoute(recordID: featured.id, sourceID: source)) {
+                FeaturedCard(record: featured, match: library.poster(for: featured))
+            }
+            .buttonStyle(.plain)
+            .zoomSource(source, in: zoom)
+            .padding(.horizontal, 16)
+            .padding(.top, 24)
+        }
+    }
+
+    @ViewBuilder
+    private func rowView(_ row: FeedRow, library: Library) -> some View {
+        switch row.kind {
+        case .header(let section):
+            YearHeader(section: section) {
+                play(Screening(title: "\(section.year) 年", records: section.records))
+            }
+            .padding(.horizontal, wide ? 24 : 20)
+            .padding(.top, 36)
+            .padding(.bottom, 16)
+        case .records(let records, let section, let first):
+            HStack(alignment: .top, spacing: spacing) {
+                ForEach(records) { record in
+                    cell(record, in: section, library: library)
+                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                }
+                // 最后一行不满时用空位补齐，格子和上面几行一样宽
+                ForEach(records.count..<max(columns, records.count), id: \.self) { _ in
+                    Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, first ? 0 : rowSpacing)
+        }
+    }
+
+    @ViewBuilder
+    private func cell(_ record: MovieRecord, in section: YearSection, library: Library) -> some View {
+        switch layout {
+        case .wall: tile(record, in: section, match: library.poster(for: record))
+        case .tickets: card(record, in: section, library: library)
+        }
+    }
+
+    private func tile(_ record: MovieRecord, in section: YearSection, match: PosterMatch?) -> some View {
         let source = "wall-\(record.id)"
         return NavigationLink(value: DetailRoute(recordID: record.id, sourceID: source)) {
             PosterTile(record: record, match: match, zoom: zoom, sourceID: source)
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            Button("删除", systemImage: "trash", role: .destructive) { pendingDelete = record }
+        .contextMenu { menu(for: record, in: section) }
+    }
+
+    private func card(_ record: MovieRecord, in section: YearSection, library: Library) -> some View {
+        let source = "card-\(record.id)"
+        return NavigationLink(value: DetailRoute(recordID: record.id, sourceID: source)) {
+            TicketCard(
+                record: record,
+                match: library.poster(for: record),
+                ordinal: library.ordinal(of: record.id),
+                height: wide ? 196 : 180
+            )
+        }
+        .buttonStyle(.plain)
+        .zoomSource(source, in: zoom)
+        .contextMenu { menu(for: record, in: section) }
+    }
+
+    @ViewBuilder
+    private func menu(for record: MovieRecord, in section: YearSection) -> some View {
+        Button("编辑", systemImage: "pencil") { editing = record }
+        Button("从这部开始放映", systemImage: "play.rectangle") {
+            let start = section.records.firstIndex { $0.id == record.id } ?? 0
+            play(Screening(title: "\(section.year) 年", records: section.records, start: start))
+        }
+        Button("删除", systemImage: "trash", role: .destructive) { pendingDelete = record }
+    }
+}
+
+private extension View {
+    @ViewBuilder
+    func refreshable(enabled: Bool, action: @escaping @Sendable () async -> Void) -> some View {
+        if enabled {
+            refreshable(action: action)
+        } else {
+            self
         }
     }
 }
@@ -73,43 +204,76 @@ struct HomeView: View {
 
 private struct Masthead: View {
     let library: Library
+    let wide: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            HStack(alignment: .center, spacing: 12) {
-                Text("影见")
-                    .font(.system(size: 38, weight: .heavy))
-                    .foregroundStyle(Palette.ink)
-                Rectangle()
-                    .fill(Palette.accent)
-                    .frame(width: 1.5, height: 30)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(verbatim: "CINEMA")
-                    Text(verbatim: "JOURNAL")
-                }
-                .font(.system(size: 10, weight: .bold))
-                .tracking(3)
-                .foregroundStyle(Palette.accent)
+        // 宽屏时统计数字和刊名排在同一行
+        if wide {
+            HStack(alignment: .bottom, spacing: 0) {
+                brand
+                Spacer(minLength: 32)
+                HStack(spacing: 44) { stats(fill: false) }
             }
-
-            HStack(spacing: 0) {
-                stat(library.records.count, "部电影")
-                stat(library.cinemaCount, "家影院")
-                stat(library.regionCount, "座城市")
+        } else {
+            VStack(alignment: .leading, spacing: 20) {
+                brand
+                HStack(spacing: 0) { stats(fill: true) }
             }
         }
     }
 
-    private func stat(_ value: Int, _ label: String) -> some View {
+    private var brand: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Text("影见")
+                .font(.system(size: 38, weight: .heavy))
+                .foregroundStyle(Palette.ink)
+            Rectangle()
+                .fill(Palette.accent)
+                .frame(width: 1.5, height: 30)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(verbatim: "CINEMA")
+                Text(verbatim: "JOURNAL")
+            }
+            .font(.system(size: 10, weight: .bold))
+            .tracking(3)
+            .foregroundStyle(Palette.accent)
+        }
+    }
+
+    /// 影院数、城市数点进去是影院总览
+    @ViewBuilder
+    private func stats(fill: Bool) -> some View {
+        stat(library.records.count, "部电影", fill: fill)
+        NavigationLink(value: ToolRoute.cinemas) {
+            stat(library.cinemaCount, "家影院", fill: fill, linked: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("打开影院总览")
+        NavigationLink(value: ToolRoute.cinemas) {
+            stat(library.regionCount, "座城市", fill: fill, linked: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("打开影院总览")
+    }
+
+    private func stat(_ value: Int, _ label: String, fill: Bool, linked: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(verbatim: String(value))
                 .font(Typeface.numeral(30, weight: .regular))
                 .foregroundStyle(Palette.ink)
-            Text(label)
-                .font(.system(size: 11))
-                .foregroundStyle(Palette.muted)
+            HStack(spacing: 3) {
+                Text(label)
+                if linked {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(Palette.accent)
+                }
+            }
+            .font(.system(size: 11))
+            .foregroundStyle(Palette.muted)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .frame(maxWidth: fill ? .infinity : nil, alignment: .leading)
+        .contentShape(Rectangle())
     }
 }
 
@@ -167,6 +331,9 @@ private struct FeaturedCard: View {
                 )
         }
         .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+        // 背景的海报放大了 1.6 倍，裁剪只管画面不管点按：不限定点按范围的话，
+        // 卡片上方刊头的「家影院」「座城市」会被这张卡抢走
+        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(.white.opacity(0.08), lineWidth: 1)
@@ -190,13 +357,25 @@ private struct FeaturedCard: View {
 
 private struct YearHeader: View {
     let section: YearSection
+    let onPlay: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .lastTextBaseline) {
+            HStack(alignment: .lastTextBaseline, spacing: 14) {
                 Text(verbatim: String(section.year))
                     .font(Typeface.numeral(46))
                     .foregroundStyle(Palette.ink)
+                Button(action: onPlay) {
+                    Label("放映", systemImage: "play.fill")
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .overlay(Capsule().strokeBorder(Palette.accent.opacity(0.45), lineWidth: 1))
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Palette.accent)
+                .accessibilityLabel("放映 \(String(section.year)) 年")
                 Spacer()
                 VStack(alignment: .trailing, spacing: 3) {
                     Text(verbatim: "\(section.records.count) 部")
@@ -222,7 +401,7 @@ private struct YearHeader: View {
 
 // MARK: - 海报格
 
-private struct PosterTile: View {
+struct PosterTile: View {
     let record: MovieRecord
     let match: PosterMatch?
     let zoom: Namespace.ID

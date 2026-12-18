@@ -26,80 +26,82 @@ struct SyncSettingsView: View {
         return !d.url.isEmpty && !d.username.isEmpty && !d.password.isEmpty && !d.passphrase.isEmpty
     }
 
+    /// 从设置页推入；保存后返回设置页
     var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("WebDAV 地址", text: $url)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    TextField("用户名", text: $username)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("密码（应用密码）", text: $password)
-                } header: {
-                    Text("WebDAV 服务器")
-                } footer: {
-                    Text("坚果云等请在网页端生成「应用密码」，不要填登录密码")
-                        .font(.caption)
-                }
+        Form {
+            Section {
+                TextField("WebDAV 地址", text: $url)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("用户名", text: $username)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("密码（应用密码）", text: $password)
+            } header: {
+                Text("WebDAV 服务器")
+            } footer: {
+                Text("坚果云等请在网页端生成「应用密码」，不要填登录密码")
+                    .font(.caption)
+            }
+            .listRowBackground(Palette.surface)
 
-                Section {
-                    SecureField("同步口令", text: $passphrase)
-                } header: {
-                    Text("端对端加密")
-                } footer: {
-                    Text("所有设备使用同一口令。口令用于本地加密，服务器只存密文；口令丢失后数据无法恢复")
-                        .font(.caption)
-                }
+            Section {
+                SecureField("同步口令", text: $passphrase)
+            } header: {
+                Text("端对端加密")
+            } footer: {
+                Text("所有设备使用同一口令。口令用于本地加密，服务器只存密文；口令丢失后数据无法恢复")
+                    .font(.caption)
+            }
+            .listRowBackground(Palette.surface)
 
-                Section {
-                    Toggle("自动同步", isOn: $autoSync)
-                } footer: {
-                    Text("打开 App、回到前台，以及修改记录后自动同步")
-                        .font(.caption)
-                }
+            Section {
+                Toggle("自动同步", isOn: $autoSync)
+            } footer: {
+                Text("打开 App、回到前台，以及修改记录后自动同步")
+                    .font(.caption)
+            }
+            .listRowBackground(Palette.surface)
 
-                Section {
-                    Button {
-                        Task { await saveAndSync() }
-                    } label: {
-                        HStack {
-                            Text("立即同步")
-                            Spacer()
-                            if store.isSyncing {
-                                ProgressView().scaleEffect(0.8)
-                            }
+            Section {
+                Button {
+                    Task { await saveAndSync() }
+                } label: {
+                    HStack {
+                        Text("立即同步")
+                        Spacer()
+                        if store.isSyncing {
+                            ProgressView().scaleEffect(0.8)
                         }
                     }
-                    .disabled(!isComplete || store.isSyncing)
+                }
+                .disabled(!isComplete || store.isSyncing)
 
-                    if let err = saveError ?? store.syncError {
-                        Label(err.localizedDescription, systemImage: "exclamationmark.triangle")
-                            .font(.caption)
-                            .foregroundStyle(.red)
-                    }
-                    if let date = store.lastSyncDate {
-                        Label("上次同步：\(date.formatted(.relative(presentation: .named)))", systemImage: "checkmark.circle")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                if let err = saveError ?? store.syncError {
+                    Label(err.localizedDescription, systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+                if let date = store.lastSyncDate {
+                    Label("上次同步：\(date.formatted(.relative(presentation: .named)))", systemImage: "checkmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
             }
-            .navigationTitle("同步设置")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { if persist() { dismiss() } }
-                        .disabled(!isComplete)
-                }
-            }
-            .onAppear(perform: fillFromSaved)
+            .listRowBackground(Palette.surface)
         }
+        .scrollContentBackground(.hidden)
+        .background(Palette.background)
+        .navigationTitle("WebDAV 同步")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") { if persist() { dismiss() } }
+                    .disabled(!isComplete)
+            }
+        }
+        .onAppear(perform: fillFromSaved)
     }
 
     private func fillFromSaved() {

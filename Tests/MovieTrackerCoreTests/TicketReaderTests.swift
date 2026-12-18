@@ -1,0 +1,121 @@
+import Foundation
+import Testing
+@testable import MovieTrackerCore
+
+@Test func ticketDraftParsesFencedJSON() throws {
+    let content = """
+    好的，识别结果如下：
+    ```json
+    {"title":" 疯狂动物城2 ","date":"2025.11.26","format":"IMAX 3D","cinema":"万达影城（华南MALL店）",
+     "hall":"IMAX厅","seat":"7排10座 7排11座","price":98.5,"currency":"cny","note":null,"special":"IMAX GT"}
+    ```
+    """
+    let draft = try TicketReader.parseDraft(content)
+    #expect(draft.title == "疯狂动物城2")
+    #expect(draft.date == "2025.11.26")
+    #expect(draft.format == "IMAX 3D")
+    #expect(draft.cinema == "万达影城（华南MALL店）")
+    #expect(draft.price == 98.5)
+    #expect(draft.currency == "CNY")
+    #expect(draft.note == nil)
+    #expect(draft.special == "IMAX GT")
+    #expect(draft.filledFields == ["片名", "日期", "影院", "影厅", "座位", "票价", "特效厅"])
+}
+
+@Test func ticketDraftFillsDefaultsForUnknownFields() throws {
+    let draft = try TicketReader.parseDraft(
+        #"{"title":"","date":"2026.3.5","format":"","price":null,"currency":"XYZ","note":"","special":""}"#
+    )
+    #expect(draft.date == "2026.03.05")
+    #expect(draft.format == "2D")
+    #expect(draft.price == nil)
+    #expect(draft.currency == "CNY")
+    #expect(draft.note == nil)
+    #expect(draft.special == nil)
+    #expect(draft.filledFields == ["日期"])
+}
+
+@Test func ticketPriceAcceptsNumbersAndPriceText() {
+    #expect(TicketReader.price(45) == 45)
+    #expect(TicketReader.price(NSNumber(value: 39.9)) == 39.9)
+    #expect(TicketReader.price("¥45.9") == 45.9)
+    #expect(TicketReader.price("120元") == 120)
+    #expect(TicketReader.price("HK$１２０") == 120)
+    #expect(TicketReader.price(true) == nil)
+    #expect(TicketReader.price("兑换券") == nil)
+    #expect(TicketReader.price(-3) == nil)
+    #expect(TicketReader.price(nil) == nil)
+}
+
+@Test func ticketDraftRejectsAnswersWithoutJSON() {
+    #expect(throws: TicketReaderError.noResult) { try TicketReader.parseDraft("看不清，请换一张") }
+    #expect(throws: TicketReaderError.unparsable) { try TicketReader.parseDraft("{title: 不是 JSON}") }
+}
+
+@Test func chatResponseContentIsExtracted() throws {
+    let json = #"{"choices":[{"index":0,"message":{"role":"assistant","content":"{\"title\":\"沙丘\"}"}}]}"#
+    #expect(try TicketReader.content(of: Data(json.utf8)) == #"{"title":"沙丘"}"#)
+    #expect(throws: TicketReaderError.noResult) { try TicketReader.content(of: Data("oops".utf8)) }
+}
+
+@Test func lockedTemperatureModels() {
+    #expect(TicketReader.temperatureLocked("kimi-k2.7-code"))
+    #expect(TicketReader.temperatureLocked("kimi-k3"))
+    #expect(TicketReader.temperatureLocked("kimi-thinking-preview"))
+    #expect(!TicketReader.temperatureLocked("moonshot-v1-8k-vision-preview"))
+    #expect(!TicketReader.temperatureLocked("deepseek-v4-flash-vision-exp"))
+}
+
+@Test func chatRequestSendsImageThenPrompt() throws {
+    let request = try TicketReader.chatRequest(
+        provider: .deepseek, apiKey: "sk-test", model: "deepseek-v4-flash-vision-exp",
+        jpeg: Data([0xFF, 0xD8, 0xFF]), prompt: "提取", temperature: 0.1
+    )
+    #expect(request.url?.absoluteString == "https://api.deepseek.com/v1/chat/completions")
+    #expect(request.httpMethod == "POST")
+    #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test")
+    let body = try #require(request.httpBody)
+    let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
+    #expect(json["model"] as? String == "deepseek-v4-flash-vision-exp")
+    #expect(json["temperature"] as? Double == 0.1)
+    let messages = try #require(json["messages"] as? [[String: Any]])
+    #expect(messages.first?["role"] as? String == "user")
+    let parts = try #require(messages.first?["content"] as? [[String: Any]])
+    #expect(parts.count == 2)
+    #expect(parts[0]["type"] as? String == "image_url")
+    #expect((parts[0]["image_url"] as? [String: Any])?["url"] as? String == "data:image/jpeg;base64,/9j/")
+    #expect(parts[0]["text"] == nil)
+    #expect(parts[1]["type"] as? String == "text")
+    #expect(parts[1]["text"] as? String == "提取")
+}
+
+@Test func promptListsOptionsAndToday() throws {
+    let today = try #require(Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 12, day: 17)))
+    let prompt = TicketReader.prompt(today: today)
+    #expect(prompt.contains("IMAX 2D、IMAX 3D"))
+    #expect(prompt.contains("CNY、HKD"))
+    #expect(prompt.contains("杜比视界·全景声厅"))
+    #expect(prompt.contains("今天是 2026 年 12 月 17 日"))
+}
+
+@Test func modelListParses() throws {
+    let json = #"{"object":"list","data":[{"id":"kimi-k2.7-code","object":"model"},{"id":"moonshot-v1-8k-vision-preview"}]}"#
+    #expect(try TicketReader.parseModels(Data(json.utf8)) == ["kimi-k2.7-code", "moonshot-v1-8k-vision-preview"])
+}
+
+@Test func providerFallsBackToMoonshot() {
+    #expect(VisionProvider.find("deepseek") == .deepseek)
+    #expect(VisionProvider.find(nil) == .moonshot)
+    #expect(VisionProvider.find("other") == .moonshot)
+}
+
+@Test func emptyModelUsesProviderDefault() {
+    let reader = TicketReader(provider: .moonshot, apiKey: " k ", model: "  ")
+    #expect(reader.model == "kimi-k2.7-code")
+    #expect(reader.apiKey == "k")
+}
+
+@Test func tmdbKeyCheckUsesConfigurationEndpoint() {
+    let url = TMDBClient.configurationRequestURL(apiKey: "abc123").absoluteString
+    #expect(url == "https://api.tmdb.org/3/configuration?api_key=abc123")
+}
