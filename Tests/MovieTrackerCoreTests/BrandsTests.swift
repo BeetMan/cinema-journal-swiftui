@@ -63,3 +63,15 @@ import Testing
     #expect(chainLogoName(cinemaChain("SFC上影影城（港汇永华IMAX店）")) == "chain-sfc")
     #expect(chainLogoName(cinemaChain("格莱美艺术影城")) == nil)
 }
+
+@Test func dolbyVisionAtmosAndCledResolveCleanly() {
+    #expect(specialHall("杜比视界·全景声厅") == SpecialHall(brand: .dolbyVisionAtmos))
+    #expect(specialHall("杜比视界 + 全景声") == SpecialHall(brand: .dolbyVisionAtmos))
+    #expect(specialHall("杜比视界 杜比全景声厅") == SpecialHall(brand: .dolbyVisionAtmos))
+    #expect(specialHall("Dolby Vision + Atmos") == SpecialHall(brand: .dolbyVisionAtmos))
+    #expect(specialHall("杜比影院") == SpecialHall(brand: .dolbyCinema))
+    #expect(specialHall("CLED") == SpecialHall(brand: .cled))
+    #expect(filmFormat("杜比视界+全景声 2D") == FilmFormat(brand: .dolbyVisionAtmos, dimension: "2D"))
+    #expect(FormatBrand.dolbyVisionAtmos.logoName == "format-dolby-vision-atmos")
+    #expect(FormatBrand.cled.logoName == "format-cled")
+}

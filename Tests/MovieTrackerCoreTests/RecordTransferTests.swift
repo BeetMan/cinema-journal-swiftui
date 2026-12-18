@@ -158,4 +158,39 @@ import Testing
         #expect(replaced.tombstones.contains { $0.id == "dead-1" && $0.deletedAt == 10 })
         #expect(!replaced.tombstones.contains { $0.id == "keep-1" })
     }
+
+    @Test func fullBackupRoundTripsPostersAndNonSecretSettings() throws {
+        let posters: PosterEntries = [
+            "沙丘2|2024": PosterEntry(
+                match: PosterMatch(id: 693134, poster: "/dune2.jpg", title: "沙丘2", year: 2024),
+                updatedAt: 1234
+            ),
+        ]
+        var aliases = TicketAliases()
+        aliases.cinemas["万达cbd"] = "万达影城（CBD店）"
+        let settings = AppBackupSettings(
+            appearance: "dark",
+            homeLayout: "tickets",
+            visionMode: "local",
+            visionProvider: "openai",
+            visionCustomBaseURL: "https://example.com/v1",
+            visionModels: ["openai": "gpt-4.1-mini"],
+            ignoredCinemaMerges: ["a|b"],
+            ignoredTitleFixes: ["c|d"],
+            ignoredMatchReviews: ["e|f"],
+            ticketAliases: aliases
+        )
+        let payload = SyncPayload(schema: schemaVersion, records: sample, tombstones: [], posters: posters)
+        let data = try RecordTransfer.exportFullBackup(
+            payload: payload,
+            settings: settings,
+            exportedAt: "2026-12-19T01:00:00Z"
+        )
+        let parsed = try RecordTransfer.parse(data: data, fileExtension: "json")
+        #expect(parsed.isFullBackup)
+        #expect(parsed.dropped == 0)
+        #expect(parsed.records == sample)
+        #expect(parsed.posters == posters)
+        #expect(parsed.settings == settings)
+    }
 }

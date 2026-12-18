@@ -192,17 +192,10 @@ struct CinemaDetailView: View {
             countTag(text, count, color: brandTint(color))
         } else {
             HStack(spacing: 6) {
-                if let brand {
-                    FormatLogo(brand: brand, height: 10.5).foregroundStyle(brandTint(color))
-                }
-                if !text.isEmpty {
-                    Text(verbatim: text)
-                        .font(.system(size: 13))
-                        .textCase(.uppercase)
-                        .foregroundStyle(Palette.ink)
-                }
+                BrandLabel(brand: brand, text: text, fontSize: 12.5)
+                    .foregroundStyle(brandTint(color))
                 ForEach(sound, id: \.self) { brand in
-                    FormatLogo(brand: brand, height: 10.5).foregroundStyle(brandTint(brand.colorHex))
+                    FormatLogo(brand: brand, height: 10).foregroundStyle(brandTint(brand.colorHex))
                 }
                 Text(verbatim: "×\(count)")
                     .font(Typeface.mono(11))

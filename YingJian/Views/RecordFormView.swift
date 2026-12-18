@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import MovieTrackerCore
 
 /// 新增 / 编辑观影记录。字段、联想和查重规则与网页版的录入对话框一致
@@ -6,6 +7,7 @@ struct RecordFormView: View {
     /// nil 为新增
     let editing: MovieRecord?
     let initialScanAction: InitialScanAction?
+    let initialImage: UIImage?
 
     @Environment(MovieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -28,6 +30,11 @@ struct RecordFormView: View {
     @State private var visionSettingsRevision = 0
     /// 识别用的那张图，和表单对照着看
     @State private var ticketImage: UIImage?
+    @State private var saveTicketPhoto = true
+    @State private var didReplacePhoto = false
+    @State private var removedExistingPhoto = false
+    @State private var loadedExistingPhoto = false
+    @State private var editPhotoItem: PhotosPickerItem?
     @State private var showOriginal = false
     @State private var formWidth: CGFloat = 0
     @State private var scan: ScanState?
@@ -74,9 +81,14 @@ struct RecordFormView: View {
 
     private static let ordinaryHall = "普通厅"
 
-    init(editing: MovieRecord? = nil, initialScanAction: InitialScanAction? = nil) {
+    init(
+        editing: MovieRecord? = nil,
+        initialScanAction: InitialScanAction? = nil,
+        initialImage: UIImage? = nil
+    ) {
         self.editing = editing
         self.initialScanAction = initialScanAction
+        self.initialImage = initialImage
         let r = editing
         _title = State(initialValue: r?.title ?? "")
         _day = State(initialValue: r.flatMap { RecordDate.pickerDate($0.date) } ?? .now)
@@ -110,6 +122,7 @@ struct RecordFormView: View {
                             TicketScanner(
                                 image: $ticketImage,
                                 initialAction: initialScanAction,
+                                initialImage: lastAdded == nil ? initialImage : nil,
                                 settingsRevision: visionSettingsRevision,
                                 fill: fill,
                                 showImage: { showOriginal = true },
@@ -117,9 +130,17 @@ struct RecordFormView: View {
                             )
                             // 记下一张时换一个新的识别区
                             .id(lastAdded?.id)
+                            if ticketImage != nil {
+                                Toggle(isOn: $saveTicketPhoto) {
+                                    Label("留档票根原图", systemImage: "photo.badge.checkmark")
+                                        .font(.system(size: 14))
+                                }
+                            }
                             scanNotes
                         }
                         .listRowBackground(Palette.surface)
+                    } else {
+                        ticketPhotoEditSection
                     }
 
                     Section("影片") {
@@ -274,6 +295,23 @@ struct RecordFormView: View {
             .onChange(of: ticketImage) { _, image in
                 if image == nil { showOriginal = false }
             }
+            .onChange(of: editPhotoItem) { _, item in
+                guard let item else { return }
+                editPhotoItem = nil
+                Task {
+                    if let data = try? await item.loadTransferable(type: Data.self),
+                       let picked = UIImage(data: data) {
+                        ticketImage = picked
+                        didReplacePhoto = true
+                        removedExistingPhoto = false
+                    }
+                }
+            }
+            .onAppear {
+                guard let editing, !loadedExistingPhoto else { return }
+                loadedExistingPhoto = true
+                ticketImage = store.loadTicketPhoto(for: editing.id)
+            }
             .sensoryFeedback(.success, trigger: lastAdded)
             .sheet(isPresented: $showVisionSettings, onDismiss: {
                 visionSettingsRevision += 1
@@ -381,6 +419,63 @@ struct RecordFormView: View {
             return "\(RecordDate.relative(days: days))的场次，会标成「待看」"
         }
         return nil
+    }
+
+    private var ticketPhotoEditSection: some View {
+        Section {
+            if let ticketImage {
+                HStack(spacing: 14) {
+                    Button {
+                        showOriginal = true
+                    } label: {
+                        Image(uiImage: ticketImage)
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: 50, height: 66)
+                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .strokeBorder(Palette.hairline, lineWidth: 1)
+                            }
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("查看票根原图")
+
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text(didReplacePhoto ? "已替换（保存后生效）" : "已留档票根原图")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(Palette.ink)
+                        HStack(spacing: 14) {
+                            PhotosPicker(selection: $editPhotoItem, matching: .images) {
+                                Text("更换")
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            .buttonStyle(.borderless)
+
+                            Button("移除", role: .destructive) {
+                                self.ticketImage = nil
+                                didReplacePhoto = false
+                                removedExistingPhoto = true
+                            }
+                            .font(.system(size: 13, weight: .medium))
+                            .buttonStyle(.borderless)
+                        }
+                    }
+                    Spacer(minLength: 0)
+                }
+                .padding(.vertical, 2)
+            } else {
+                PhotosPicker(selection: $editPhotoItem, matching: .images) {
+                    Label(removedExistingPhoto ? "已标记移除（保存后生效），点此重新添加" : "添加票根原图", systemImage: "photo.on.rectangle")
+                        .font(.system(size: 14))
+                }
+            }
+        } header: {
+            Text("票根原图")
+        } footer: {
+            Text("原图仅保存在本机，不随 WebDAV 或 JSON/CSV 同步")
+        }
+        .listRowBackground(Palette.surface)
     }
 
     // MARK: - 识别
@@ -616,7 +711,21 @@ struct RecordFormView: View {
 
     private func commit(_ draft: MovieRecord, keepOpen: Bool) {
         let completed = completing != nil
-        if editing == nil, !completed { store.add(draft) } else { store.update(draft) }
+        if editing == nil, !completed {
+            let newID = store.add(draft)
+            if saveTicketPhoto, let ticketImage {
+                store.saveTicketPhoto(ticketImage, for: newID)
+            }
+        } else {
+            store.update(draft)
+            if didReplacePhoto, let ticketImage {
+                store.saveTicketPhoto(ticketImage, for: draft.id)
+            } else if editing == nil, completed, saveTicketPhoto, let ticketImage {
+                store.saveTicketPhoto(ticketImage, for: draft.id)
+            } else if removedExistingPhoto {
+                store.deleteTicketPhoto(for: draft.id)
+            }
+        }
         // 识别结果被改过的地方记下来，下次认出同样的字直接用改后的写法（只存在本机）
         if let scan {
             var aliases = VisionSettings.aliases
@@ -632,6 +741,9 @@ struct RecordFormView: View {
         completing = nil
         beforeCompleting = nil
         ticketImage = nil
+        saveTicketPhoto = true
+        didReplacePhoto = false
+        removedExistingPhoto = false
         title = ""
         day = .now
         dayUnknown = false

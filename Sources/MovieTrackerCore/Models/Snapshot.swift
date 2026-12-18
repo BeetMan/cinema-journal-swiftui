@@ -4,7 +4,7 @@ public let schemaVersion = 3
 
 // MARK: - Tombstone
 
-public struct Tombstone: Codable, Sendable {
+public struct Tombstone: Codable, Equatable, Sendable {
     public var id: String
     public var deletedAt: Int64
 
@@ -27,7 +27,7 @@ public struct PosterMatch: Codable, Equatable, Sendable {
     }
 }
 
-public struct PosterEntry: Sendable {
+public struct PosterEntry: Equatable, Sendable {
     /// nil = 搜过但无结果 / 用户清除；与 JSON null 对应
     public var match: PosterMatch?
     public var updatedAt: Int64

@@ -75,6 +75,16 @@ private func day(_ year: Int, _ month: Int, _ day: Int) -> Date {
     #expect(r.special == nil)
 }
 
+@Test func ocrDolbyAtmosHallSetsSpecialOnly() {
+    let r = TicketText.parse("某片 2026年1月1日 某影城 杜比全景声厅 3D", lines: [])
+    #expect(r.format == "3D")
+    #expect(r.special == "杜比全景声厅")
+
+    let cinity = TicketText.parse("某片 2026年1月1日 某影城 CINITY 3D 全景声", lines: [])
+    #expect(cinity.format == "CINITY 3D")
+    #expect(cinity.special == "CINITY")
+}
+
 @Test func ocrEventKeywordsGoToNote() {
     let note = TicketText.parse("某片 2026年1月1日 某影城 超前点映场 主创路演", lines: []).note ?? ""
     #expect(note.contains("点映"))

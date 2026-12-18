@@ -17,7 +17,7 @@ configs:
 settings:
   base:
     SWIFT_VERSION: "5.9"
-    MARKETING_VERSION: "0.1.0"
+    MARKETING_VERSION: "1.0"
     CURRENT_PROJECT_VERSION: "1"
     DEVELOPMENT_TEAM: W94G5B6VGC
 
@@ -31,12 +31,14 @@ targets:
     dependencies:
       - package: MovieTrackerCore
         product: MovieTrackerCore
+      - target: YingJianShare
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: app.yingjian
         PRODUCT_NAME: 影见
         INFOPLIST_FILE: YingJian/Info.plist
         CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: YingJian/YingJian.entitlements
         # 临时图标，由 scripts/placeholder-icon.swift 生成
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
@@ -44,15 +46,61 @@ targets:
       properties:
         CFBundleName: 影见
         CFBundleDisplayName: 影见
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleURLTypes:
+          - CFBundleURLName: app.yingjian
+            CFBundleURLSchemes:
+              - yingjian
         NSCameraUsageDescription: 拍下纸质电影票，自动识别片名、场次和座位
         NSPhotoLibraryAddUsageDescription: 保存票根卡片和年度观影报告图片到相册
+        UILaunchScreen:
+          UIColorName: LaunchBackground
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         UIApplicationSupportsIndirectInputEvents: true
         NSAppTransportSecurity:
           NSAllowsArbitraryLoads: false
+
+  YingJianShare:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: YingJianShare
+      - path: YingJian/Store/SharedTicketInbox.swift
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.yingjian.share
+        PRODUCT_NAME: YingJianShare
+        INFOPLIST_FILE: YingJianShare/Info.plist
+        CODE_SIGN_STYLE: Automatic
+        CODE_SIGN_ENTITLEMENTS: YingJianShare/YingJianShare.entitlements
+        SKIP_INSTALL: YES
+    info:
+      path: YingJianShare/Info.plist
+      properties:
+        CFBundleName: 影见
+        CFBundleDisplayName: 影见识票
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsImageWithMaxCount: 1
+              NSExtensionActivationSupportsFileWithMaxCount: 0
+              NSExtensionActivationSupportsMovieWithMaxCount: 0
+              NSExtensionActivationSupportsText: false
+              NSExtensionActivationSupportsWebURLWithMaxCount: 0
 
 schemes:
   YingJian:

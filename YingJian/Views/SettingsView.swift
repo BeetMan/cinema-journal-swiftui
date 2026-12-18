@@ -114,27 +114,43 @@ struct SettingsView: View {
             handleImportResult(result)
         }
         .confirmationDialog(
-            "导入观影记录",
+            pendingImport?.isFullBackup == true ? "导入完整备份" : "导入观影记录",
             isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
             titleVisibility: .visible,
             presenting: pendingImport
         ) { parsed in
-            Button("合并导入（保留现有，自动去重）") {
-                let res = store.mergeImported(parsed.records)
-                transferNotice = .success("已合并导入 \(res.added) 条（跳过 \(res.skipped) 条重复）")
+            let isBackup = parsed.isFullBackup || !parsed.posters.isEmpty || parsed.settings != nil
+            Button(isBackup ? "合并导入（去重，合并海报与设置）" : "合并导入（保留现有，自动去重）") {
+                if isBackup {
+                    let res = store.mergeBackup(parsed)
+                    var parts = ["已合并 \(res.added) 条（跳过 \(res.skipped) 条重复）"]
+                    if res.posterCount > 0 { parts.append("海报 \(res.posterCount) 项") }
+                    if res.appliedSettings { parts.append("已恢复偏好设置") }
+                    transferNotice = .success(parts.joined(separator: "，"))
+                } else {
+                    let res = store.mergeImported(parsed.records)
+                    transferNotice = .success("已合并导入 \(res.added) 条（跳过 \(res.skipped) 条重复）")
+                }
                 pendingImport = nil
             }
-            Button("替换全部现有记录", role: .destructive) {
-                store.replaceImported(parsed.records)
-                transferNotice = .success("已替换导入 \(parsed.records.count) 条记录")
+            Button(isBackup ? "替换全部记录（保留/合并海报与设置）" : "替换全部现有记录", role: .destructive) {
+                if isBackup {
+                    store.replaceBackup(parsed)
+                    transferNotice = .success("已恢复备份（\(parsed.records.count) 条记录）")
+                } else {
+                    store.replaceImported(parsed.records)
+                    transferNotice = .success("已替换导入 \(parsed.records.count) 条记录")
+                }
                 pendingImport = nil
             }
             Button("取消", role: .cancel) {
                 pendingImport = nil
             }
         } message: { parsed in
-            let droppedNote = parsed.dropped > 0 ? "（另有 \(parsed.dropped) 条空片名行已忽略）" : ""
-            Text("读取到 \(parsed.records.count) 条有效记录\(droppedNote)，请选择导入方式：")
+            let droppedNote = parsed.dropped > 0 ? "，忽略 \(parsed.dropped) 条空片名" : ""
+            let posterNote = parsed.posters.isEmpty ? "" : "、\(parsed.posters.count) 条海报缓存"
+            let settingsNote = parsed.settings == nil ? "" : "及非敏感偏好设置"
+            Text("读取到 \(parsed.records.count) 条有效记录\(posterNote)\(settingsNote)\(droppedNote)，请选择导入方式：")
         }
     }
 
@@ -236,26 +252,38 @@ struct SettingsView: View {
     // MARK: - 本地备份与导入
 
     private var dataSection: some View {
-        Section {
+        let photos = store.ticketPhotoSummary
+        return Section {
+            Button {
+                startExportFullBackup()
+            } label: {
+                Label("导出完整备份（含海报与设置）", systemImage: "archivebox")
+            }
+
             Button {
                 startExportJSON()
             } label: {
-                Label("导出 JSON", systemImage: "doc.text")
+                Label("导出 JSON（仅记录）", systemImage: "doc.text")
             }
             .disabled(store.records.isEmpty)
 
             Button {
                 startExportCSV()
             } label: {
-                Label("导出 CSV", systemImage: "tablecells")
+                Label("导出 CSV（表格）", systemImage: "tablecells")
             }
             .disabled(store.records.isEmpty)
 
             Button {
                 showImporter = true
             } label: {
-                Label("导入 JSON / CSV", systemImage: "tray.and.arrow.down")
+                Label("导入备份 / JSON / CSV", systemImage: "tray.and.arrow.down")
             }
+
+            LabeledContent(
+                "票根原图留档",
+                value: photos.count == 0 ? "暂无" : "\(photos.count) 张 · \(TicketPhotoStore.formatBytes(photos.bytes))"
+            )
 
             if let transferNotice {
                 switch transferNotice {
@@ -272,9 +300,26 @@ struct SettingsView: View {
         } header: {
             Text("数据备份与导入")
         } footer: {
-            Text("JSON / CSV 格式与网页版、桌面版通用；合并导入按「片名 + 日期 + 影院 + 座位」自动去重")
+            Text("完整备份包含记录、海报匹配缓存与非敏感偏好设置（不含 API Key 与同步密码）。JSON / CSV 与网页版通用；票根原图仅留在本机")
         }
         .listRowBackground(Palette.surface)
+    }
+
+    private func startExportFullBackup() {
+        do {
+            let data = try RecordTransfer.exportFullBackup(
+                payload: store.payload,
+                settings: AppBackupBridge.capture()
+            )
+            exportItem = ExportItem(
+                document: BackupFileDocument(data: data),
+                contentType: .json,
+                filename: "影见完整备份_\(todayStamp).json"
+            )
+            showExporter = true
+        } catch {
+            transferNotice = .failure("导出失败：\(error.localizedDescription)")
+        }
     }
 
     private func startExportJSON() {
@@ -312,8 +357,8 @@ struct SettingsView: View {
             do {
                 let data = try Data(contentsOf: url)
                 let parsed = try RecordTransfer.parse(data: data, fileExtension: url.pathExtension)
-                if parsed.records.isEmpty {
-                    transferNotice = .failure("文件里没有可导入的有效记录")
+                if parsed.records.isEmpty && parsed.posters.isEmpty && parsed.settings == nil {
+                    transferNotice = .failure("文件里没有可导入的有效数据")
                 } else {
                     transferNotice = nil
                     pendingImport = parsed

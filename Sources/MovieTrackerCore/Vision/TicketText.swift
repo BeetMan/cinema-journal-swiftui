@@ -175,6 +175,9 @@ public enum TicketText {
         if text.matches("ScreenX", caseInsensitive: true) { return ("ScreenX", "ScreenX") }
         if text.matches("Onyx", caseInsensitive: true) { return (dimension, "Onyx LED") }
         if text.matches("IMAX", caseInsensitive: true) { return ("IMAX \(dimension)", nil) }
+        if text.matches("杜比全景声|全景声|Dolby\\s*Atmos", caseInsensitive: true) {
+            return (dimension, "杜比全景声厅")
+        }
         return (dimension, nil)
     }
 

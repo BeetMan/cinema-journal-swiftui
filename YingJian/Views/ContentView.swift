@@ -30,9 +30,24 @@ enum ToolRoute: Hashable {
 }
 
 /// 首页弹出的表单
-private enum HomeSheet: String, Identifiable {
-    case add, addPhoto, addScan, settings, syncSettings
-    var id: String { rawValue }
+private enum HomeSheet: Identifiable {
+    case add
+    case addPhoto
+    case addScan
+    case addShared(id: UUID, image: UIImage)
+    case settings
+    case syncSettings
+
+    var id: String {
+        switch self {
+        case .add: "add"
+        case .addPhoto: "addPhoto"
+        case .addScan: "addScan"
+        case .addShared(let id, _): "shared-\(id.uuidString)"
+        case .settings: "settings"
+        case .syncSettings: "syncSettings"
+        }
+    }
 }
 
 struct ContentView: View {
@@ -42,6 +57,8 @@ struct ContentView: View {
     @AppStorage(HomeLayout.storageKey) private var layout = HomeLayout.wall
     @State private var path = NavigationPath()
     @State private var sheet: HomeSheet?
+    @State private var sharedQueue: [UIImage] = []
+    @State private var undoTrigger = 0
     @State private var screening: Screening?
     @State private var ticketTransition = TicketTransitionController()
     @Namespace private var zoom
@@ -131,7 +148,7 @@ struct ContentView: View {
                                 Image(systemName: "magnifyingglass")
                                     .foregroundStyle(Palette.ink)
                             }
-                            .accessibilityLabel("搜索")
+                            .accessibilityLabel("搜索与筛选")
                         }
                         syncButton
                         moreMenu
@@ -153,14 +170,41 @@ struct ContentView: View {
                     .id(session.id)
             }
         }
+        .overlay(alignment: .bottom) {
+            if let pending = store.pendingUndo, ticketTransition.session == nil {
+                UndoDeleteToast(
+                    title: pending.record.title,
+                    onUndo: {
+                        undoTrigger += 1
+                        withAnimation(.snappy(duration: 0.24)) {
+                            store.undoLastDelete()
+                        }
+                    },
+                    onDismiss: {
+                        withAnimation(.snappy(duration: 0.22)) {
+                            store.dismissUndo()
+                        }
+                    }
+                )
+                .padding(.leading, 16)
+                .padding(.trailing, showFAB ? 88 : 16)
+                .padding(.bottom, 18)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.26), value: store.pendingUndo?.id)
+        .sensoryFeedback(.success, trigger: undoTrigger)
         .background(Palette.background.ignoresSafeArea())
         .environment(ticketTransition)
         .tint(Palette.accent)
-        .sheet(item: $sheet) { sheet in
+        .sheet(item: $sheet, onDismiss: {
+            presentNextSharedTicketIfNeeded()
+        }) { sheet in
             switch sheet {
             case .add: RecordFormView()
             case .addPhoto: RecordFormView(initialScanAction: .photoLibrary)
             case .addScan: RecordFormView(initialScanAction: .documentScan)
+            case .addShared(_, let image): RecordFormView(initialImage: image)
             case .settings: SettingsView()
             case .syncSettings: SettingsView(open: .sync)
             }
@@ -168,12 +212,36 @@ struct ContentView: View {
         .fullScreenCover(item: $screening) { screening in
             ScreeningView(screening: screening)
         }
+        .onOpenURL { url in
+            if url.scheme == "yingjian" {
+                drainSharedTickets()
+            }
+        }
         .onChange(of: scenePhase, initial: true) { _, phase in
-            if phase == .active { store.autoSyncOnActive() }
+            if phase == .active {
+                store.autoSyncOnActive()
+                drainSharedTickets()
+            }
         }
         .onChange(of: appearance, initial: true) { _, value in
             value.apply()
         }
+    }
+
+    private func drainSharedTickets() {
+        let incoming = SharedTicketInbox.dequeueAll()
+        guard !incoming.isEmpty else { return }
+        sharedQueue.append(contentsOf: incoming)
+        presentNextSharedTicketIfNeeded()
+    }
+
+    private func presentNextSharedTicketIfNeeded() {
+        guard sheet == nil, !sharedQueue.isEmpty else { return }
+        let next = sharedQueue.removeFirst()
+        if ticketTransition.isActive {
+            ticketTransition.dismiss(currentID: nil, record: nil, match: nil, animated: false)
+        }
+        sheet = .addShared(id: UUID(), image: next)
     }
 
     private func pushDetail(_ route: DetailRoute, animated: Bool) {
@@ -314,5 +382,44 @@ private struct FABPressStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.91 : 1)
             .brightness(configuration.isPressed ? -0.04 : 0)
             .animation(.snappy(duration: 0.18), value: configuration.isPressed)
+    }
+}
+
+// MARK: - 删除撤销横幅
+
+private struct UndoDeleteToast: View {
+    let title: String
+    let onUndo: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "trash")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Palette.amber)
+            Text("已删除《\(title)》")
+                .font(.system(size: 13.5, weight: .medium))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Button("撤销", action: onUndo)
+                .font(.system(size: 13.5, weight: .bold))
+                .foregroundStyle(Palette.amber)
+                .buttonStyle(.plain)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(.white.opacity(0.6))
+                    .frame(width: 22, height: 22)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭提示")
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 46)
+        .background(Color(hex: 0x1E1B18).opacity(0.95), in: Capsule())
+        .overlay(Capsule().strokeBorder(.white.opacity(0.14), lineWidth: 0.8))
+        .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+        .frame(maxWidth: 420)
     }
 }

@@ -2,16 +2,18 @@ import Foundation
 
 /// 特效厅、制式和声音格式的品牌：界面上用它们的 Logo
 public enum FormatBrand: String, CaseIterable, Sendable {
-    case imax, dolbyCinema, dolbyVision, dolbyAtmos, cinity, onyx, cgs, dtsX, fourDX, screenX, mx4d, luxe
+    case imax, dolbyCinema, dolbyVisionAtmos, dolbyVision, dolbyAtmos, cinity, cled, onyx, cgs, dtsX, fourDX, screenX, mx4d, luxe
 
     /// Logo 图片在 Assets 里的名字
     public var logoName: String {
         switch self {
         case .imax: "format-imax"
         case .dolbyCinema: "format-dolby-cinema"
+        case .dolbyVisionAtmos: "format-dolby-vision-atmos"
         case .dolbyVision: "format-dolby-vision"
         case .dolbyAtmos: "format-dolby-atmos"
         case .cinity: "format-cinity"
+        case .cled: "format-cled"
         case .onyx: "format-onyx"
         case .cgs: "format-cgs"
         case .dtsX: "format-dtsx"
@@ -27,9 +29,11 @@ public enum FormatBrand: String, CaseIterable, Sendable {
         switch self {
         case .imax: "IMAX"
         case .dolbyCinema: "Dolby Cinema"
+        case .dolbyVisionAtmos: "Dolby Vision + Atmos"
         case .dolbyVision: "Dolby Vision"
         case .dolbyAtmos: "Dolby Atmos"
         case .cinity: "CINITY"
+        case .cled: "CLED"
         case .onyx: "ONYX"
         case .cgs: "中国巨幕"
         case .dtsX: "DTS:X"
@@ -44,6 +48,7 @@ public enum FormatBrand: String, CaseIterable, Sendable {
     public var spokenName: String {
         switch self {
         case .dolbyCinema: "杜比影院"
+        case .dolbyVisionAtmos: "杜比视界加全景声"
         case .dolbyVision: "杜比视界"
         case .dolbyAtmos: "杜比全景声"
         default: wordmark
@@ -55,9 +60,17 @@ public enum FormatBrand: String, CaseIterable, Sendable {
         switch self {
         case .imax: ["imax"]
         case .dolbyCinema: ["杜比影院", "dolby cinema"]
+        case .dolbyVisionAtmos: [
+            "杜比视界·杜比全景声", "杜比视界+杜比全景声", "杜比视界 + 杜比全景声",
+            "杜比视界·全景声", "杜比视界+全景声", "杜比视界 + 全景声", "杜比视界 · 全景声",
+            "杜比视界/全景声", "杜比视界 / 全景声", "杜比视界全景声",
+            "dolby vision + dolby atmos", "dolby vision + atmos", "dolby vision+atmos",
+            "dolby vision and atmos", "dolby vision·atmos", "vision + atmos",
+        ]
         case .dolbyVision: ["杜比视界", "dolby vision"]
-        case .dolbyAtmos: ["杜比全景声", "dolby atmos", "atmos"]
+        case .dolbyAtmos: ["杜比全景声", "dolby atmos", "全景声", "atmos"]
         case .cinity: ["cinity"]
+        case .cled: ["cled"]
         case .onyx: ["onyx"]
         case .cgs: ["中国巨幕", "cgs"]
         case .dtsX: ["dts:x", "dts-x", "dtsx"]
@@ -71,7 +84,7 @@ public enum FormatBrand: String, CaseIterable, Sendable {
 
 /// 拷贝和特效厅的品牌，写了几个时取前面的：杜比影院本来就含杜比视界
 private let screenBrands: [FormatBrand] = [
-    .dolbyCinema, .cinity, .imax, .cgs, .onyx, .mx4d, .fourDX, .screenX, .luxe, .dolbyVision,
+    .dolbyVisionAtmos, .dolbyCinema, .cinity, .cled, .imax, .cgs, .onyx, .mx4d, .fourDX, .screenX, .luxe, .dolbyVision,
 ]
 private let soundBrands: [FormatBrand] = [.dolbyAtmos, .dtsX]
 
@@ -80,8 +93,8 @@ extension FormatBrand {
     public var colorHex: UInt32 {
         let category: String = switch self {
         case .imax: "IMAX（氙灯）"
-        case .dolbyCinema, .dolbyVision, .dolbyAtmos: "杜比视界"
-        case .cinity: "CINITY"
+        case .dolbyCinema, .dolbyVisionAtmos, .dolbyVision, .dolbyAtmos: "杜比视界"
+        case .cinity, .cled: "CINITY"
         case .cgs: "中国巨幕"
         case .luxe: "LUXE 巨幕"
         case .onyx: "Onyx LED"
@@ -156,7 +169,7 @@ public func filmFormat(_ format: String) -> FilmFormat {
     var film = FilmFormat()
     film.brand = screenBrands.first { $0.isMentioned(in: f) }
     film.sound = soundBrands.filter { $0.isMentioned(in: f) }
-    if film.brand == .dolbyCinema { film.sound.removeAll { $0 == .dolbyAtmos } }
+    if film.brand == .dolbyCinema || film.brand == .dolbyVisionAtmos { film.sound.removeAll { $0 == .dolbyAtmos } }
     if f.range(of: "3D", options: .caseInsensitive) != nil {
         film.dimension = "3D"
     } else if f.range(of: "2D", options: .caseInsensitive) != nil {
@@ -170,7 +183,14 @@ public func filmFormat(_ format: String) -> FilmFormat {
 public func specialHall(_ special: String?) -> SpecialHall? {
     let s = (special ?? "").precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespaces)
     guard !s.isEmpty else { return nil }
-    let brand = (screenBrands + soundBrands).first { $0.isMentioned(in: s) }
+    var brand = (screenBrands + soundBrands).first { $0.isMentioned(in: s) }
+    // 「杜比视界·全景声厅」（非杜比影院）：即使中间隔了其他分隔符或空格，也统一归为 dolbyVisionAtmos
+    if (brand == nil || brand == .dolbyVision || brand == .dolbyAtmos),
+       !FormatBrand.dolbyCinema.isMentioned(in: s),
+       FormatBrand.dolbyVision.isMentioned(in: s),
+       FormatBrand.dolbyAtmos.isMentioned(in: s) {
+        brand = .dolbyVisionAtmos
+    }
     return SpecialHall(brand: brand, variant: leftover(s))
 }
 

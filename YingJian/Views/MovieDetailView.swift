@@ -282,6 +282,76 @@ struct MovieDetailPager: View {
     }
 }
 
+/// 详情页「原始票根」留档卡片：后台解码图片保证翻页流畅，点击全屏放大查看
+private struct TicketPhotoCard: View {
+    let recordID: String
+
+    @Environment(MovieStore.self) private var store
+    @State private var image: UIImage?
+    @State private var showViewer = false
+
+    var body: some View {
+        Button {
+            if image != nil { showViewer = true }
+        } label: {
+            HStack(spacing: 14) {
+                Group {
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(Palette.ink.opacity(0.08))
+                            .overlay {
+                                ProgressView().controlSize(.small)
+                            }
+                    }
+                }
+                .frame(width: 44, height: 56)
+                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .strokeBorder(Palette.hairline, lineWidth: 0.8)
+                )
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("原始票根")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
+                    Text("已在本机留档 · 点击查看大图")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.muted)
+                }
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.muted.opacity(0.75))
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .card(radius: 14)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("查看留档的原始票根图片")
+        .task(id: "\(recordID)-\(store.ticketPhotoRevision)") {
+            let photos = store.ticketPhotos
+            let id = recordID
+            image = await Task.detached(priority: .utility) {
+                photos.load(for: id)
+            }.value
+        }
+        .sheet(isPresented: $showViewer) {
+            if let image {
+                TicketImageViewer(image: image) {
+                    showViewer = false
+                }
+                .presentationDetents([.large])
+            }
+        }
+    }
+}
+
 /// 详情页的一页：海报 + 票根 + 影片资料；宽屏时海报在左、票根在右
 struct MovieDetailView: View {
     let recordID: String
@@ -317,6 +387,7 @@ struct MovieDetailView: View {
                         VStack(alignment: .leading, spacing: 26) {
                             titleBlock(record, match: match, alignment: .leading)
                             ticket
+                            ticketPhotoCard(recordID: record.id)
                             FilmInfoSection(record: record, match: match)
                             deleteButton(record)
                         }
@@ -338,6 +409,7 @@ struct MovieDetailView: View {
                         VStack(spacing: 26) {
                             titleBlock(record, match: match, alignment: .center)
                             ticket
+                            ticketPhotoCard(recordID: record.id)
                             FilmInfoSection(record: record, match: match)
                             deleteButton(record)
                                 .padding(.top, 6)
@@ -378,6 +450,13 @@ struct MovieDetailView: View {
                     screenWidth: TicketTransitionController.windowBounds().width
                 )
             }
+    }
+
+    @ViewBuilder
+    private func ticketPhotoCard(recordID: String) -> some View {
+        if store.hasTicketPhoto(for: recordID) {
+            TicketPhotoCard(recordID: recordID)
+        }
     }
 
     private func deleteButton(_ record: MovieRecord) -> some View {

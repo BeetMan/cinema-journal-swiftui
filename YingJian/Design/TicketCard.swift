@@ -139,8 +139,7 @@ struct TicketCard: View {
                     .lineLimit(1)
                     .padding(.top, 3)
             }
-            // 放不下时先省声音格式、特效厅的型号（IMAX 厅），再只留制式：上面一行的影厅名
-            // 基本都写了特效厅（激光IMAX厅、杜比影院），制式（2D 还是 IMAX 2D）别处看不到。
+            // 放不下时先省声音格式、特效厅的型号，再只留第一个标签（杜比影院系列会优先展示影厅 Logo + 2D/3D，其余为制式）。
             // 最后截断，不把卡片撑宽
             ViewThatFits(in: .horizontal) {
                 tagRow()

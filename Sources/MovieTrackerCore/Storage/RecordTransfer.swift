@@ -1,12 +1,102 @@
 import Foundation
 
+/// 随完整备份导入/导出的非敏感本机设置（不含任何 API Key 与 WebDAV 密码/口令）
+public struct AppBackupSettings: Codable, Equatable, Sendable {
+    public var appearance: String?
+    public var homeLayout: String?
+    public var visionMode: String?
+    public var visionProvider: String?
+    public var visionCustomBaseURL: String?
+    public var visionModels: [String: String]?
+    public var ignoredCinemaMerges: [String]?
+    public var ignoredTitleFixes: [String]?
+    public var ignoredMatchReviews: [String]?
+    public var ticketAliases: TicketAliases?
+
+    public init(
+        appearance: String? = nil,
+        homeLayout: String? = nil,
+        visionMode: String? = nil,
+        visionProvider: String? = nil,
+        visionCustomBaseURL: String? = nil,
+        visionModels: [String: String]? = nil,
+        ignoredCinemaMerges: [String]? = nil,
+        ignoredTitleFixes: [String]? = nil,
+        ignoredMatchReviews: [String]? = nil,
+        ticketAliases: TicketAliases? = nil
+    ) {
+        self.appearance = appearance
+        self.homeLayout = homeLayout
+        self.visionMode = visionMode
+        self.visionProvider = visionProvider
+        self.visionCustomBaseURL = visionCustomBaseURL
+        self.visionModels = visionModels
+        self.ignoredCinemaMerges = ignoredCinemaMerges
+        self.ignoredTitleFixes = ignoredTitleFixes
+        self.ignoredMatchReviews = ignoredMatchReviews
+        self.ticketAliases = ticketAliases
+    }
+}
+
+/// 完整备份文件：包含观影记录、墓碑、海报匹配缓存与非敏感本机设置（不含密钥与密码）
+public struct FullBackup: Codable, Equatable, Sendable {
+    public static let formatType = "yingjian-backup"
+
+    public var type: String
+    public var version: Int
+    public var exportedAt: String
+    public var schema: Int
+    public var records: [MovieRecord]
+    public var tombstones: [Tombstone]
+    public var posters: PosterEntries
+    public var settings: AppBackupSettings?
+
+    enum CodingKeys: String, CodingKey {
+        case type = "_type"
+        case version
+        case exportedAt
+        case schema
+        case records
+        case tombstones
+        case posters
+        case settings
+    }
+
+    public init(
+        payload: SyncPayload,
+        settings: AppBackupSettings? = nil,
+        exportedAt: String = ISO8601DateFormatter().string(from: Date())
+    ) {
+        self.type = Self.formatType
+        self.version = 1
+        self.exportedAt = exportedAt
+        self.schema = schemaVersion
+        self.records = payload.records
+        self.tombstones = payload.tombstones
+        self.posters = payload.posters
+        self.settings = settings
+    }
+}
+
 public struct ParsedImport: Equatable, Sendable {
     public let records: [MovieRecord]
     public let dropped: Int
+    public let posters: PosterEntries
+    public let settings: AppBackupSettings?
+    public let isFullBackup: Bool
 
-    public init(records: [MovieRecord], dropped: Int) {
+    public init(
+        records: [MovieRecord],
+        dropped: Int,
+        posters: PosterEntries = [:],
+        settings: AppBackupSettings? = nil,
+        isFullBackup: Bool = false
+    ) {
         self.records = records
         self.dropped = dropped
+        self.posters = posters
+        self.settings = settings
+        self.isFullBackup = isFullBackup
     }
 }
 
@@ -47,6 +137,17 @@ public enum RecordTransfer {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return try encoder.encode(records)
+    }
+
+    public static func exportFullBackup(
+        payload: SyncPayload,
+        settings: AppBackupSettings?,
+        exportedAt: String = ISO8601DateFormatter().string(from: Date())
+    ) throws -> Data {
+        let backup = FullBackup(payload: payload, settings: settings, exportedAt: exportedAt)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try encoder.encode(backup)
     }
 
     public static func exportCSV(_ records: [MovieRecord]) -> Data {
@@ -102,11 +203,28 @@ public enum RecordTransfer {
             throw RecordTransferError.invalidFormat
         }
         let rawItems: [Any]
+        var posters: PosterEntries = [:]
+        var settings: AppBackupSettings?
+        var isFullBackup = false
+
         if let array = raw as? [Any] {
             rawItems = array
         } else if let dict = raw as? [String: Any] {
             if let schema = numberValue(dict["schema"]).map(Int.init), schema > schemaVersion {
                 throw RecordTransferError.schemaTooNew(schema)
+            }
+            if dict["_type"] as? String == FullBackup.formatType {
+                isFullBackup = true
+            }
+            if let rawPosters = dict["posters"],
+               let posterData = try? JSONSerialization.data(withJSONObject: rawPosters),
+               let decodedPosters = try? JSONDecoder().decode(PosterEntries.self, from: posterData) {
+                posters = decodedPosters
+            }
+            if let rawSettings = dict["settings"],
+               let settingsData = try? JSONSerialization.data(withJSONObject: rawSettings),
+               let decodedSettings = try? JSONDecoder().decode(AppBackupSettings.self, from: settingsData) {
+                settings = decodedSettings
             }
             guard let items = dict["records"] as? [Any] else {
                 throw RecordTransferError.invalidFormat
@@ -132,7 +250,13 @@ public enum RecordTransfer {
             sanitized.append(record)
         }
 
-        return ParsedImport(records: sanitized, dropped: dropped)
+        return ParsedImport(
+            records: sanitized,
+            dropped: dropped,
+            posters: posters,
+            settings: settings,
+            isFullBackup: isFullBackup
+        )
     }
 
     public static func parseCSV(_ data: Data) throws -> ParsedImport {

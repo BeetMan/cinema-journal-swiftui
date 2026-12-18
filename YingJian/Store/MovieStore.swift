@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import UIKit
 import MovieTrackerCore
 
 @MainActor
@@ -23,6 +24,18 @@ final class MovieStore {
 
     /// 详情页的影片资料和评分（只缓存在本机）
     let filmInfo = FilmInfoStore()
+    /// 票根原图本地留档
+    let ticketPhotos = TicketPhotoStore.appDefault
+    private(set) var ticketPhotoRevision = 0
+
+    /// 最近一次删除，供底部撤销横幅恢复
+    struct PendingDeletion: Identifiable, Equatable {
+        let record: MovieRecord
+        let deletedAt: Int64
+        var id: String { "\(record.id)-\(deletedAt)" }
+    }
+    private(set) var pendingUndo: PendingDeletion?
+    private var undoExpiryTask: Task<Void, Never>?
 
     /// 整理工具的候选：影院合并、片名纠错。数据变了才重算
     private(set) var cleanup: CleanupReport?
@@ -57,7 +70,8 @@ final class MovieStore {
     // MARK: - Mutations
 
     /// 新增一条。地区留空时按这家影院去过的地区补上（与网页版一致）
-    func add(_ draft: MovieRecord) {
+    @discardableResult
+    func add(_ draft: MovieRecord) -> String {
         var r = draft
         r.id = UUID().uuidString.lowercased()
         r.year = MovieRecord.deriveYear(from: r.date)
@@ -68,6 +82,7 @@ final class MovieStore {
         apply(next)
         changed()
         matchMissingPosters()
+        return r.id
     }
 
     func update(_ draft: MovieRecord) {
@@ -90,11 +105,88 @@ final class MovieStore {
     }
 
     func delete(id: String) {
+        guard let removed = payload.records.first(where: { $0.id == id }) else { return }
+        // 若上一条删除尚未过期，先完成它的原图清理
+        finalizePendingDeletion(removePhoto: true)
+
+        let deletedAt = now()
         var next = payload
         next.records.removeAll { $0.id == id }
-        next.tombstones.append(Tombstone(id: id, deletedAt: now()))
+        next.tombstones.append(Tombstone(id: id, deletedAt: deletedAt))
         apply(next)
         changed()
+
+        pendingUndo = PendingDeletion(record: removed, deletedAt: deletedAt)
+        undoExpiryTask = Task {
+            try? await Task.sleep(for: .seconds(6))
+            guard !Task.isCancelled else { return }
+            finalizePendingDeletion(removePhoto: true)
+        }
+    }
+
+    /// 撤销最近一次删除：移除本地墓碑并把 updatedAt 抬高到 deletedAt 之后，保证同步时也能正确恢复
+    func undoLastDelete() {
+        guard let pending = pendingUndo else { return }
+        undoExpiryTask?.cancel()
+        undoExpiryTask = nil
+        pendingUndo = nil
+
+        var restored = pending.record
+        restored.updatedAt = max(pending.deletedAt + 1, now())
+        var next = payload
+        next.tombstones.removeAll { $0.id == restored.id }
+        next.records.removeAll { $0.id == restored.id }
+        next.records.append(restored)
+        apply(next)
+        changed()
+        matchMissingPosters()
+    }
+
+    func dismissUndo() {
+        finalizePendingDeletion(removePhoto: true)
+    }
+
+    private func finalizePendingDeletion(removePhoto: Bool) {
+        undoExpiryTask?.cancel()
+        undoExpiryTask = nil
+        guard let pending = pendingUndo else { return }
+        pendingUndo = nil
+        if removePhoto {
+            deleteTicketPhoto(for: pending.record.id)
+        }
+    }
+
+    // MARK: - 票根原图留档
+
+    func hasTicketPhoto(for recordID: String) -> Bool {
+        _ = ticketPhotoRevision
+        return ticketPhotos.exists(for: recordID)
+    }
+
+    func ticketPhotoIDs() -> Set<String> {
+        _ = ticketPhotoRevision
+        return ticketPhotos.allRecordIDs()
+    }
+
+    func loadTicketPhoto(for recordID: String) -> UIImage? {
+        _ = ticketPhotoRevision
+        return ticketPhotos.load(for: recordID)
+    }
+
+    func saveTicketPhoto(_ image: UIImage, for recordID: String) {
+        try? ticketPhotos.save(image, for: recordID)
+        ticketPhotoRevision += 1
+    }
+
+    func deleteTicketPhoto(for recordID: String) {
+        guard ticketPhotos.exists(for: recordID) else { return }
+        ticketPhotos.delete(for: recordID)
+        ticketPhotoRevision += 1
+    }
+
+    var ticketPhotoSummary: (count: Int, bytes: Int64) {
+        _ = ticketPhotoRevision
+        return ticketPhotos.summary()
     }
 
     // MARK: - 本地导入
@@ -119,6 +211,52 @@ final class MovieStore {
         apply(next)
         changed()
         matchMissingPosters()
+    }
+
+    @discardableResult
+    func mergeBackup(_ parsed: ParsedImport) -> (added: Int, skipped: Int, posterCount: Int, appliedSettings: Bool) {
+        let result = RecordTransfer.mergeInto(existing: payload.records, incoming: parsed.records, now: now())
+        var next = payload
+        var didChange = false
+        if result.added > 0 {
+            let liveIDs = Set(result.records.map(\.id))
+            next.records = result.records
+            next.tombstones.removeAll { liveIDs.contains($0.id) }
+            didChange = true
+        }
+        var posterCount = 0
+        if !parsed.posters.isEmpty {
+            let mergedPosters = mergePosterEntries(next.posters, parsed.posters)
+            if mergedPosters != next.posters {
+                next.posters = mergedPosters
+                didChange = true
+            }
+            posterCount = parsed.posters.count
+        }
+        if didChange {
+            apply(next)
+            changed()
+            matchMissingPosters()
+        }
+        var appliedSettings = false
+        if let settings = parsed.settings {
+            AppBackupBridge.apply(settings)
+            appliedSettings = true
+        }
+        return (result.added, result.skipped, posterCount, appliedSettings)
+    }
+
+    func replaceBackup(_ parsed: ParsedImport) {
+        var next = RecordTransfer.replacePayload(payload, with: parsed.records, now: now())
+        if !parsed.posters.isEmpty {
+            next.posters = mergePosterEntries(next.posters, parsed.posters)
+        }
+        apply(next)
+        changed()
+        matchMissingPosters()
+        if let settings = parsed.settings {
+            AppBackupBridge.apply(settings)
+        }
     }
 
     // MARK: - 整理（只改已有字段，各版本照常同步）

@@ -16,6 +16,8 @@ struct TicketScanner: View {
     /// 选好的图，表单拿去对照
     @Binding var image: UIImage?
     var initialAction: InitialScanAction? = nil
+    /// 从分享扩展传入的初始图片：打开表单即自动开始识别
+    var initialImage: UIImage? = nil
     /// 从识别设置页回来时递增，触发刷新引擎标签
     var settingsRevision: Int = 0
     /// 把认出的内容填进表单，返回填了哪些栏
@@ -129,7 +131,13 @@ struct TicketScanner: View {
         .photosPicker(isPresented: $showPhotoPicker, selection: $photo, matching: .images)
         .onAppear {
             engineBadge = VisionSettings.activeEngineBadge
-            guard !handledInitialAction, let initialAction else { return }
+            guard !handledInitialAction else { return }
+            if let initialImage {
+                handledInitialAction = true
+                read(initialImage)
+                return
+            }
+            guard let initialAction else { return }
             handledInitialAction = true
             switch initialAction {
             case .photoLibrary:

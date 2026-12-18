@@ -18,7 +18,7 @@ public let formatOptions = [
 /// 特效厅标注可选列表，也可手动输入其他值；普通场次留空
 public let specialHallOptions = [
     "IMAX Xenon", "IMAX COLA", "IMAX XT", "IMAX GT",
-    "杜比影院", "杜比视界·全景声厅", "CINITY", "CINITY LED",
+    "杜比影院", "杜比视界·全景声厅", "杜比全景声厅", "CINITY", "CINITY LED",
     "中国巨幕 CGS", "LUXE 巨幕", "Onyx LED", "4DX", "MX4D", "ScreenX",
 ]
 
