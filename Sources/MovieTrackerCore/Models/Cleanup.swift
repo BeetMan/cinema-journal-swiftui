@@ -154,6 +154,20 @@ func cinemaCore(_ name: String) -> String {
     nameSkeleton(removingGenericWords(comparableName(name)))
 }
 
+/// 名字里认出的院线关键字（小写）；认不出为 nil
+func cinemaChainKeyword(_ name: String) -> String? {
+    let full = cleanedName(name).precomposedStringWithCompatibilityMapping.lowercased()
+    let head = full.split(separator: "(", maxSplits: 1).first.map(String.init) ?? full
+    return cinemaChains.first { head.contains($0.keyword) }?.keyword
+}
+
+/// 分店部分：再去掉院线关键字。「万达影城（东莞华南MALL店）」是「东莞华南mall」
+func cinemaBranch(_ name: String) -> String {
+    let core = cinemaCore(name)
+    guard let keyword = cinemaChainKeyword(name) else { return core }
+    return core.replacingOccurrences(of: nameSkeleton(keyword), with: "")
+}
+
 public struct CinemaMerge: Identifiable, Equatable, Sendable {
     public enum Reason: Int, Comparable, Sendable {
         /// 只差全半角、大小写、空格

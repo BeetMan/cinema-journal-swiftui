@@ -9,6 +9,7 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
     @AppStorage(VisionSettings.providerKey) private var visionProviderID = VisionProvider.moonshot.id
+    @AppStorage(VisionSettings.localOnlyKey) private var visionLocalOnly = false
 
     @State private var path: [Route]
     @State private var tmdbKey = ""
@@ -80,12 +81,12 @@ struct SettingsView: View {
     private var visionSection: some View {
         Section {
             NavigationLink(value: Route.vision) {
-                LabeledContent("AI 识别", value: visionStatus)
+                LabeledContent("识别方式", value: visionStatus)
             }
         } header: {
             Text("识别电影票")
         } footer: {
-            Text("新增记录时从取票截图自动填写，要填一个视觉模型的 API Key")
+            Text("新增记录时从取票截图自动填写。不填 Key 也能在本机识别；填一个视觉模型的 API Key 认得更准")
         }
         .listRowBackground(Palette.surface)
         .onAppear { refreshVisionStatus() }
@@ -94,7 +95,7 @@ struct SettingsView: View {
     private var visionStatus: String {
         let provider = VisionProvider.find(visionProviderID)
         let short = provider.name.components(separatedBy: "（").first ?? provider.name
-        return visionKeyFilled ? short : "未设置"
+        return visionKeyFilled && !visionLocalOnly ? "本机 + \(short)" : "只在本机"
     }
 
     private func refreshVisionStatus() {

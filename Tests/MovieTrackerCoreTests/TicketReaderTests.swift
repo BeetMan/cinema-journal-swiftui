@@ -119,3 +119,42 @@ import Testing
     let url = TMDBClient.configurationRequestURL(apiKey: "abc123").absoluteString
     #expect(url == "https://api.tmdb.org/3/configuration?api_key=abc123")
 }
+
+@Test func promptCarriesOCRTextAndAsksForCityAndDoubts() throws {
+    let today = try #require(Calendar(identifier: .gregorian).date(from: DateComponents(year: 2026, month: 12, day: 17)))
+    let plain = TicketReader.prompt(today: today)
+    #expect(plain.contains("\"city\""))
+    #expect(plain.contains("\"uncertain\""))
+    #expect(!plain.contains("<<<"))
+    let hinted = TicketReader.prompt(today: today, ocrText: "星海归途\n示例影城（测试广场店）")
+    #expect(hinted.contains("<<<\n星海归途\n示例影城（测试广场店）\n>>>"))
+    #expect(hinted.contains("以截图为准"))
+    // 空白的识别结果不附
+    #expect(!TicketReader.prompt(today: today, ocrText: "  \n").contains("<<<"))
+}
+
+@Test func ticketDraftReadsCityAndUncertainFields() throws {
+    let draft = try TicketReader.parseDraft(
+        #"{"title":"星海归途","date":"2026.12.20","cinema":"示例影城","city":"东莞市","uncertain":["Date","price","bogus",3]}"#
+    )
+    #expect(draft.city == "东莞")
+    #expect(draft.uncertain == [.date, .price])
+    #expect(try TicketReader.parseDraft(#"{"title":"星海归途"}"#).uncertain.isEmpty)
+}
+
+@Test func aiDraftGapsAreFilledFromLocalReading() {
+    var ai = TicketDraft()
+    ai.title = "星海归途"
+    ai.cinema = "示例影城（测试广场店）"
+    var local = TicketDraft()
+    local.title = "星海归"
+    local.date = "2026.12.20"
+    local.seat = "7排8座"
+    local.price = 45
+    ai.fillGaps(from: local)
+    #expect(ai.title == "星海归途")
+    #expect(ai.date == "2026.12.20")
+    #expect(ai.seat == "7排8座")
+    #expect(ai.price == 45)
+    #expect(ai.uncertain == [.date, .seat, .price])
+}

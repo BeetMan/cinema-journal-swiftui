@@ -45,6 +45,11 @@ public struct VisionProvider: Identifiable, Equatable, Sendable {
     }
 }
 
+/// 票面上的各栏，标「没把握」用
+public enum TicketField: String, CaseIterable, Sendable {
+    case title, date, format, cinema, hall, seat, price, currency, note, special, city
+}
+
 /// 从票面认出来的字段；认不出的字符串为空，票价、备注、特效厅为 nil
 public struct TicketDraft: Equatable, Sendable {
     public var title = ""
@@ -58,8 +63,34 @@ public struct TicketDraft: Equatable, Sendable {
     public var currency = "CNY"
     public var note: String?
     public var special: String?
+    /// 影院所在城市；认不出为空
+    public var city = ""
+    /// 认了但没把握的栏，表单里提示核对
+    public var uncertain: Set<TicketField> = []
 
     public init() {}
+
+    /// 认出了能用的东西（片名、日期、影院有一样）
+    public var hasContent: Bool { !title.isEmpty || !date.isEmpty || !cinema.isEmpty }
+
+    /// AI 漏掉的栏用本机认出的补上；补上的都算没把握
+    public mutating func fillGaps(from local: TicketDraft) {
+        func take(_ path: WritableKeyPath<TicketDraft, String>, _ field: TicketField) {
+            guard self[keyPath: path].isEmpty, !local[keyPath: path].isEmpty else { return }
+            self[keyPath: path] = local[keyPath: path]
+            uncertain.insert(field)
+        }
+        take(\.title, .title)
+        take(\.date, .date)
+        take(\.cinema, .cinema)
+        take(\.hall, .hall)
+        take(\.seat, .seat)
+        take(\.city, .city)
+        if price == nil, let p = local.price {
+            price = p
+            uncertain.insert(.price)
+        }
+    }
 
     /// 填上了哪些栏，提示用（与网页版的提示一致）
     public var filledFields: [String] {
@@ -116,16 +147,18 @@ public struct TicketReader: Sendable {
         self.session = session
     }
 
-    /// jpeg：压缩好的图片（网页版是最长边 1600、质量 0.92）
-    public func read(jpeg: Data, today: Date = .now) async throws -> TicketDraft {
+    /// jpeg：压缩好的图片（网页版是最长边 1600、质量 0.92）。
+    /// ocrText：本机文字识别读出的字，一起发过去帮模型认截图里的小字；没有为 nil
+    public func read(jpeg: Data, ocrText: String? = nil, today: Date = .now) async throws -> TicketDraft {
         guard !apiKey.isEmpty else { throw TicketReaderError.missingKey }
+        let prompt = Self.prompt(today: today, ocrText: ocrText)
         // 部分新模型（K2.7 Code / K3 / thinking 系）锁死 temperature=1，直接发 1；
         // 其余模型先带 0.1，服务端明确说 temperature 不支持时再用 1 重试
         let locked = Self.temperatureLocked(model)
-        var (data, status) = try await send(jpeg, today: today, temperature: locked ? 1 : 0.1)
+        var (data, status) = try await send(jpeg, prompt: prompt, temperature: locked ? 1 : 0.1)
         if status == 400, !locked {
             if Self.text(data).range(of: "temperature", options: .caseInsensitive) != nil {
-                (data, status) = try await send(jpeg, today: today, temperature: 1)
+                (data, status) = try await send(jpeg, prompt: prompt, temperature: 1)
             } else {
                 throw TicketReaderError.http(status: 400, message: Self.snippet(data))
             }
@@ -155,10 +188,10 @@ public struct TicketReader: Sendable {
 
     // MARK: - 请求
 
-    private func send(_ jpeg: Data, today: Date, temperature: Double) async throws -> (Data, Int) {
+    private func send(_ jpeg: Data, prompt: String, temperature: Double) async throws -> (Data, Int) {
         let request = try Self.chatRequest(
             provider: provider, apiKey: apiKey, model: model,
-            jpeg: jpeg, prompt: Self.prompt(today: today), temperature: temperature
+            jpeg: jpeg, prompt: prompt, temperature: temperature
         )
         let (data, response) = try await session.data(for: request)
         return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
@@ -203,12 +236,25 @@ public struct TicketReader: Sendable {
         model.range(of: #"thinking|k2\.\d|k3"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
-    /// 与网页版的 PROMPT 一致，另外告诉模型今天的日期，票面只有月日时好推断年份
-    static func prompt(today: Date) -> String {
+    /// 与网页版的 PROMPT 一致，另外：告诉模型今天的日期（票面只有月日时好推断年份），
+    /// 多要城市（新影院好填地区）和没把握的栏（表单里提示核对）；有本机读出的文字就附在后面
+    static func prompt(today: Date, ocrText: String? = nil) -> String {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current
         let c = calendar.dateComponents([.year, .month, .day], from: today)
         let todayText = "\(c.year ?? 0) 年 \(c.month ?? 0) 月 \(c.day ?? 0) 日"
+        var hint = ""
+        if let ocrText = ocrText?.trimmingCharacters(in: .whitespacesAndNewlines), !ocrText.isEmpty {
+            hint = """
+
+
+            下面是手机本机文字识别（OCR）从这张图里读出的文字，可能有错字、顺序也可能乱，\
+            只用来对照截图里看不清的小字，以截图为准：
+            <<<
+            \(String(ocrText.prefix(2000)))
+            >>>
+            """
+        }
         return """
         这是一张电影取票/购票页面的截图（可能来自淘票票、猫眼、影院小程序或取票机照片）。请提取观影信息，严格只输出 JSON，不要输出任何其他文字：
 
@@ -222,13 +268,15 @@ public struct TicketReader: Sendable {
           "price": "实际支付总价的数字，不含货币符号；截图中只有积分/通兑/兑换码而无金额时填 null",
           "currency": "price 的币种代码，从 \(supportedCurrencies.joined(separator: "、")) 中选；人民币填 CNY，港币填 HKD，以此类推；无法确定填 CNY",
           "note": "有价值的信息：点映、路演、观影团、国语配音等，没有则填 null",
-          "special": "特效厅标注，仅当影厅为特效厅时填写，优先从这些值中选：\(specialHallOptions.joined(separator: "、"))；普通厅填 null"
+          "special": "特效厅标注，仅当影厅为特效厅时填写，优先从这些值中选：\(specialHallOptions.joined(separator: "、"))；普通厅填 null",
+          "city": "影院所在城市，如 深圳、东莞，不带「市」字（字符串）",
+          "uncertain": "你没把握的字段名数组，如 [\\"date\\", \\"price\\"]；都有把握填 []"
         }
 
         注意：
         - date 是放映日期，不是购票日期；只有月日没有年份时，结合截图中的购票时间或当前年份推断（今天是 \(todayText)）
         - format 注意区分新旧标注：票面写「杜比影院」也按新标注填「杜比视界 2D / 杜比视界 3D」
-        - 无法确定的字段：字符串填 ""，price/note/special 填 null
+        - 无法确定的字段：字符串填 ""，price/note/special 填 null\(hint)
         """
     }
 
@@ -274,6 +322,10 @@ public struct TicketReader: Sendable {
         draft.currency = supportedCurrencies.contains(currency) ? currency : "CNY"
         draft.note = string("note").isEmpty ? nil : string("note")
         draft.special = string("special").isEmpty ? nil : string("special")
+        draft.city = string("city").replacingOccurrences(of: "市$", with: "", options: .regularExpression)
+        draft.uncertain = Set(((object["uncertain"] as? [Any]) ?? []).compactMap {
+            ($0 as? String).flatMap { TicketField(rawValue: $0.trimmingCharacters(in: .whitespaces).lowercased()) }
+        })
         return draft
     }
 

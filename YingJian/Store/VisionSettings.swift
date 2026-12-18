@@ -4,9 +4,25 @@ import MovieTrackerCore
 /// AI 识别电影票的设置：服务商、模型存 UserDefaults，Key 存钥匙串。只在本机，不同步（与网页版一样各设备各填）
 enum VisionSettings {
     static let providerKey = "visionProvider"
+    /// 只在本机识别：截图不上传（与网页版的 OCR 模式「本地」一致）
+    static let localOnlyKey = "visionLocalOnly"
+    private static let aliasesKey = "ticketAliases"
 
     static var provider: VisionProvider {
         .find(UserDefaults.standard.string(forKey: providerKey))
+    }
+
+    static var localOnly: Bool { UserDefaults.standard.bool(forKey: localOnlyKey) }
+
+    /// 记下的识别改法（只在本机）
+    static var aliases: TicketAliases {
+        get {
+            UserDefaults.standard.data(forKey: aliasesKey)
+                .flatMap { try? JSONDecoder().decode(TicketAliases.self, from: $0) } ?? TicketAliases()
+        }
+        set {
+            UserDefaults.standard.set(try? JSONEncoder().encode(newValue), forKey: aliasesKey)
+        }
     }
 
     static func apiKey(for provider: VisionProvider) -> String {

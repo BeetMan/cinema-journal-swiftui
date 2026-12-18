@@ -1,9 +1,10 @@
 import SwiftUI
 import MovieTrackerCore
 
-/// AI 识别电影票：服务商、API Key、模型（与网页版设置里的「识别方式」一致）
+/// 识别电影票：只在本机，或者再交给 AI；AI 的服务商、API Key、模型（与网页版设置里的「识别方式」一致）
 struct VisionSettingsView: View {
     @AppStorage(VisionSettings.providerKey) private var providerID = VisionProvider.moonshot.id
+    @AppStorage(VisionSettings.localOnlyKey) private var localOnly = false
     @State private var key = ""
     @State private var model = ""
     @State private var check: KeyCheck = .idle
@@ -15,6 +16,17 @@ struct VisionSettingsView: View {
     var body: some View {
         Form {
             Section {
+                Toggle("只在本机识别", isOn: $localOnly)
+            } header: {
+                Text("识别方式")
+            } footer: {
+                Text(localOnly
+                    ? "截图不离开这台设备：用系统自带的文字识别按规则填。片名是猜的，日期、票价也可能要改，保存前核对"
+                    : "先在本机认一遍；填了下面的 Key 时，再把截图（二维码、条形码先涂掉）和认出的字一起交给 AI，认得更准。没填 Key 时只在本机识别")
+            }
+            .listRowBackground(Palette.surface)
+
+            Section {
                 Picker("服务商", selection: $providerID) {
                     ForEach(VisionProvider.all) { provider in
                         Text(provider.name).tag(provider.id)
@@ -25,7 +37,7 @@ struct VisionSettingsView: View {
             } header: {
                 Text("服务商")
             } footer: {
-                Text("新增记录时选一张取票截图或拍下纸质票，交给这家的视觉模型认出片名、日期、影院、座位、票价，你核对后再保存。图片只发给这一家")
+                Text("交给这家的视觉模型认出片名、日期、影院、座位、票价，你核对后再保存。图片只发给这一家")
             }
             .listRowBackground(Palette.surface)
 

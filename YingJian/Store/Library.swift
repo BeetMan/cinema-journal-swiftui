@@ -107,6 +107,16 @@ struct Library {
             $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == title && normalizeDate($0.date) == date
         }
     }
+    /// 认出的票可能是这条：同片名同一天（记过了，可能缺几栏），或者那条只记了月份、和票同一个月（先记下的待看）
+    func recordToComplete(title: String, date: String) -> MovieRecord? {
+        guard !title.isEmpty, date.count == 10 else { return nil }
+        if let same = duplicate(title: title, date: date) { return same }
+        let month = String(date.prefix(7))
+        return records.first {
+            $0.title.trimmingCharacters(in: .whitespacesAndNewlines) == title && $0.date.hasSuffix("?") && $0.date.hasPrefix(month)
+        }
+    }
+
     func ordinal(of id: String) -> Int? { ordinals[id] }
     func yearOrdinal(of id: String) -> Int? { yearOrdinals[id] }
 

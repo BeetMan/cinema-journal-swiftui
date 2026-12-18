@@ -1,25 +1,30 @@
 import SwiftUI
 import PhotosUI
 import UniformTypeIdentifiers
+import VisionKit
 import MovieTrackerCore
 
-/// 新增表单顶部的「从取票截图自动填写」：从相册选、拍照或粘贴一张票，交给 AI 认出各栏填进表单。
-/// 与网页版录入对话框的截图识别区一致
+/// 新增表单顶部的「从取票截图自动填写」：从相册选、扫描纸质票或粘贴一张票，
+/// 先在本机认一遍，填了 AI 的 Key 再交给 AI，认出的各栏填进表单。与网页版录入对话框的截图识别区对应
 struct TicketScanner: View {
+    /// 选好的图，表单拿去对照
+    @Binding var image: UIImage?
     /// 把认出的内容填进表单，返回填了哪些栏
-    let fill: (TicketDraft) -> [String]
+    let fill: (TicketScan) -> [String]
+    let showImage: () -> Void
     let openSettings: () -> Void
 
+    @Environment(MovieStore.self) private var store
     @State private var phase: Phase = .idle
-    @State private var image: UIImage?
     @State private var photo: PhotosPickerItem?
     @State private var showCamera = false
+    @State private var showDocumentCamera = false
     @State private var task: Task<Void, Never>?
 
     private enum Phase: Equatable {
         case idle
-        case reading
-        case done([String])
+        case reading(String)
+        case done([String], TicketScan.Source)
         case failed(String, needsSettings: Bool)
     }
 
@@ -39,20 +44,26 @@ struct TicketScanner: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
-                if phase == .reading {
+                if isReading {
                     Button("取消") { cancel() }
                         .font(.system(size: 13))
                         .buttonStyle(.borderless)
                 }
             }
-            if phase != .reading {
+            if !isReading {
                 // 一行里有好几个按钮：要用 borderless / bordered，否则点哪儿都算点整行
                 HStack(spacing: 8) {
                     PhotosPicker(selection: $photo, matching: .images) {
                         Label("相册", systemImage: "photo.on.rectangle")
                     }
                     .buttonStyle(.bordered)
-                    if cameraAvailable {
+                    if VNDocumentCameraViewController.isSupported {
+                        // 纸质票：自动找边、拉正，比直接拍照好认
+                        Button { showDocumentCamera = true } label: {
+                            Label("扫描", systemImage: "doc.viewfinder")
+                        }
+                        .buttonStyle(.bordered)
+                    } else if cameraAvailable {
                         Button { showCamera = true } label: {
                             Label("拍照", systemImage: "camera")
                         }
@@ -64,7 +75,7 @@ struct TicketScanner: View {
                     .labelStyle(.titleAndIcon)
                     .buttonBorderShape(.capsule)
                     Spacer(minLength: 0)
-                    if case .failed(_, true) = phase {
+                    if showsSettingsButton {
                         Button("去设置", action: openSettings)
                             .buttonStyle(.borderless)
                     }
@@ -90,7 +101,16 @@ struct TicketScanner: View {
             CameraPicker { read($0) }
                 .ignoresSafeArea()
         }
+        .fullScreenCover(isPresented: $showDocumentCamera) {
+            DocumentCamera { read($0) }
+                .ignoresSafeArea()
+        }
         .onDisappear { task?.cancel() }
+    }
+
+    private var isReading: Bool {
+        if case .reading = phase { return true }
+        return false
     }
 
     // MARK: - 显示
@@ -98,23 +118,38 @@ struct TicketScanner: View {
     @ViewBuilder
     private var thumbnail: some View {
         if let image {
-            Image(uiImage: image)
-                .resizable()
-                .scaledToFill()
-                .frame(width: 46, height: 62)
-                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Palette.hairline, lineWidth: 1)
-                }
-                .overlay {
-                    if phase == .reading {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.black.opacity(0.35))
-                            ProgressView().tint(.white)
+            Button(action: showImage) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 46, height: 62)
+                    .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .strokeBorder(Palette.hairline, lineWidth: 1)
+                    }
+                    .overlay {
+                        if isReading {
+                            ZStack {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous).fill(.black.opacity(0.35))
+                                ProgressView().tint(.white)
+                            }
                         }
                     }
-                }
+                    .overlay(alignment: .bottomTrailing) {
+                        if !isReading {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .font(.system(size: 8, weight: .bold))
+                                .foregroundStyle(.white)
+                                .padding(4)
+                                .background(.black.opacity(0.55), in: Circle())
+                                .padding(3)
+                        }
+                    }
+            }
+            .buttonStyle(.borderless)
+            .disabled(isReading)
+            .accessibilityLabel("看原图")
         } else {
             Image(systemName: "text.viewfinder")
                 .font(.system(size: 26, weight: .light))
@@ -127,7 +162,8 @@ struct TicketScanner: View {
         switch phase {
         case .idle: "从取票截图自动填写"
         case .reading: "正在识别…"
-        case .done: "识别完成"
+        case .done(let filled, let source):
+            if filled.isEmpty { "没认出来" } else if case .ai = source { "识别完成" } else { "本机识别完成" }
         case .failed(_, let needsSettings): needsSettings ? "还不能识别" : "没认出来"
         }
     }
@@ -135,19 +171,42 @@ struct TicketScanner: View {
     private var detail: String {
         switch phase {
         case .idle:
-            cameraAvailable ? "选淘票票、猫眼的取票截图，或者拍下纸质票" : "选淘票票、猫眼的取票截图，或者粘贴一张"
-        case .reading:
-            "\(VisionSettings.provider.name) 在看这张票，通常要十几秒"
-        case .done(let filled):
-            filled.isEmpty ? "没认出能填的内容，换一张更清楚的试试" : "已填 \(filled.joined(separator: "、"))，请核对后保存"
+            if VNDocumentCameraViewController.isSupported || cameraAvailable {
+                return "选淘票票、猫眼的取票截图，或者扫描纸质票"
+            }
+            return "选淘票票、猫眼的取票截图，或者粘贴一张"
+        case .reading(let stage):
+            return stage
+        case .done(let filled, let source):
+            if filled.isEmpty {
+                if case .local(.noKey) = source { return "换一张更清楚的试试；填上 AI 的 Key 能认得更准" }
+                return "没认出能填的内容，换一张更清楚的试试"
+            }
+            let list = "已填 \(filled.joined(separator: "、"))"
+            switch source {
+            case .ai: return "\(list)，请核对后保存"
+            case .local(.noKey): return "\(list)，请核对；填上 AI 的 Key 能认得更准"
+            case .local(.localOnly): return "\(list)，请核对后保存"
+            case .local(.aiFailed(let message, _)): return "AI 没认成（\(message)），先用本机认出的：\(list)"
+            }
         case .failed(let message, _):
-            message
+            return message
         }
     }
 
     private var detailColor: Color {
-        if case .failed = phase { return .red }
-        return Palette.muted
+        switch phase {
+        case .failed: .red
+        case .done(_, .local(.aiFailed)): .orange
+        default: Palette.muted
+        }
+    }
+
+    private var showsSettingsButton: Bool {
+        switch phase {
+        case .failed(_, true), .done(_, .local(.noKey)), .done(_, .local(.aiFailed(_, true))): true
+        default: false
+        }
     }
 
     // MARK: - 识别
@@ -164,33 +223,23 @@ struct TicketScanner: View {
 
     private func read(_ picked: UIImage) {
         image = picked
-        let reader = VisionSettings.reader()
-        guard reader.hasKey else {
-            phase = .failed("先在设置里填 AI 识别的 API Key", needsSettings: true)
-            return
-        }
-        guard let jpeg = picked.jpegForRecognition() else {
-            phase = .failed("这张图片读不出来，换一张试试", needsSettings: false)
-            return
-        }
-        phase = .reading
+        phase = .reading("在本机读票面上的字…")
         task?.cancel()
+        let regions = store.library.regions
         task = Task {
             do {
-                let draft = try await reader.read(jpeg: jpeg)
-                guard !Task.isCancelled else { return }
-                phase = .done(fill(draft))
-            } catch let error as TicketReaderError {
-                guard !Task.isCancelled else { return }
-                switch error {
-                case .missingKey, .invalidKey, .modelNotFound:
-                    phase = .failed(error.localizedDescription, needsSettings: true)
-                default:
-                    phase = .failed(error.localizedDescription, needsSettings: false)
+                let scan = try await TicketRecognizer.recognize(picked, knownRegions: regions) { stage in
+                    phase = .reading(stage)
                 }
+                guard !Task.isCancelled else { return }
+                phase = .done(fill(scan), scan.source)
+            } catch is CancellationError {
+            } catch let error as TicketScanError {
+                guard !Task.isCancelled else { return }
+                phase = .failed(error.message, needsSettings: error.needsSettings)
             } catch {
-                guard !Task.isCancelled, (error as? URLError)?.code != .cancelled else { return }
-                phase = .failed(KeyChecker.describe(error, service: reader.provider.name), needsSettings: false)
+                guard !Task.isCancelled else { return }
+                phase = .failed(error.localizedDescription, needsSettings: false)
             }
         }
     }
@@ -203,24 +252,7 @@ struct TicketScanner: View {
     }
 }
 
-extension UIImage {
-    /// 识别用的 JPEG：最长边不超过 1600 像素，质量 0.92（与网页版一致）
-    func jpegForRecognition(maxSide: CGFloat = 1600) -> Data? {
-        let pixels = CGSize(width: size.width * scale, height: size.height * scale)
-        guard pixels.width > 0, pixels.height > 0 else { return nil }
-        let ratio = min(1, maxSide / max(pixels.width, pixels.height))
-        let target = CGSize(width: (pixels.width * ratio).rounded(), height: (pixels.height * ratio).rounded())
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1
-        // 按方向画一遍，拍照的竖图不会躺着发出去
-        let resized = UIGraphicsImageRenderer(size: target, format: format).image { _ in
-            draw(in: CGRect(origin: .zero, size: target))
-        }
-        return resized.jpegData(compressionQuality: 0.92)
-    }
-}
-
-/// 系统相机：拍纸质票
+/// 系统相机：不支持文档扫描的设备上拍纸质票
 private struct CameraPicker: UIViewControllerRepresentable {
     let onImage: (UIImage) -> Void
 
@@ -251,6 +283,42 @@ private struct CameraPicker: UIViewControllerRepresentable {
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            parent.dismiss()
+        }
+    }
+}
+
+/// 系统的文档扫描：自动找到票的边、拉正、去阴影。扫了好几页时只用第一页
+private struct DocumentCamera: UIViewControllerRepresentable {
+    let onImage: (UIImage) -> Void
+
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> VNDocumentCameraViewController {
+        let controller = VNDocumentCameraViewController()
+        controller.delegate = context.coordinator
+        return controller
+    }
+
+    func updateUIViewController(_ controller: VNDocumentCameraViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    final class Coordinator: NSObject, VNDocumentCameraViewControllerDelegate {
+        let parent: DocumentCamera
+
+        init(_ parent: DocumentCamera) { self.parent = parent }
+
+        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFinishWith scan: VNDocumentCameraScan) {
+            if scan.pageCount > 0 { parent.onImage(scan.imageOfPage(at: 0)) }
+            parent.dismiss()
+        }
+
+        func documentCameraViewControllerDidCancel(_ controller: VNDocumentCameraViewController) {
+            parent.dismiss()
+        }
+
+        func documentCameraViewController(_ controller: VNDocumentCameraViewController, didFailWithError error: Error) {
             parent.dismiss()
         }
     }
