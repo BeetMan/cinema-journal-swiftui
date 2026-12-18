@@ -190,3 +190,14 @@ private func match(_ id: Int, _ title: String, year: Int? = nil) -> PosterMatch 
         MatchReview(title: "天堂电影院", match: match(3, "最后一场胶片电影放映"), related: false),
     ])
 }
+
+@Test func wandaChainLogoSwitchesByRebrandDate() {
+    #expect(chainLogoName("万达", on: "2026.04.19") == "chain-wanda")
+    #expect(chainLogoName("万达", on: "2024.08.01") == "chain-wanda")
+    #expect(chainLogoName("万达", on: "2026.04.20") == "chain-wanda-rtime")
+    #expect(chainLogoName("万达", on: "2026-04-20") == "chain-wanda-rtime")
+    #expect(chainLogoName("万达", on: "2026.05.01") == "chain-wanda-rtime")
+    #expect(chainLogoName("万达") == "chain-wanda-rtime")
+    #expect(chainLogoName("万达", on: "") == "chain-wanda-rtime")
+    #expect(chainLogoName("博纳", on: "2020.01.01") == "chain-bona")
+}

@@ -14,6 +14,11 @@ import MovieTrackerCore
 /// - format-screenx：File:SCREENX_Logo_(2024).svg
 /// - chain-cgv：File:CGV_logo.svg
 /// - chain-huanying：File:HOYTS_LOGO_RED-01.png（缩到 900 像素宽）
+/// - chain-emperor / goldenharvest / amc / cinemark：Wikimedia Commons / Wikipedia 官方徽标 SVG
+/// - chain-broadway / lumiere / mcl / poly：各院线官网公开徽标
+/// - chain-bona / hengdian / sfc / jinyi / omnijoi / chinafilm / pacific / cinemacity / wanda-rtime：
+///   各院线官方 App / 官网 / Wikipedia 品牌徽标 PNG（含红黄蓝霓虹 C 与 2026-04-20 更名后的 Rtime 儒意电影）
+/// - chain-wanda：2024 万达影城官网经典徽标（用于 2026-04-20 更名前的观影记录）
 @MainActor
 enum BrandArt {
     private static var cache: [String: UIImage?] = [:]
@@ -279,8 +284,18 @@ private struct TagLook: ViewModifier {
 
 // MARK: - 院线
 
-/// 院线的 Logo 图；名单外的院线或还没放图的为 nil
+/// 院线的 Logo 图；名单外的院线或还没放图的为 nil。万达按观影日期区分旧「万达影城」与更名后的「Rtime 儒意电影」
 @MainActor
-func chainLogo(_ chain: String) -> UIImage? {
-    chainLogoName(chain).flatMap(BrandArt.image)
+func chainLogo(_ chain: String, on date: String? = nil) -> UIImage? {
+    chainLogoName(chain, on: date).flatMap(BrandArt.image)
+}
+
+/// 满铺方形 App 图标 / 黑底全幅徽标：直接裁切到圆角方块内，不再套白边
+func isFullBleedChainLogo(_ assetName: String) -> Bool {
+    switch assetName {
+    case "chain-wanda-rtime", "chain-cinemacity", "chain-chinafilm", "chain-pacific":
+        true
+    default:
+        false
+    }
 }

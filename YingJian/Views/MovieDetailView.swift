@@ -123,6 +123,7 @@ struct MovieDetailPager: View {
                         sharing = record
                     } label: {
                         Image(systemName: "square.and.arrow.up")
+                            .foregroundStyle(Palette.ink)
                     }
                     .accessibilityLabel("分享票根")
                     .disabled(record == nil)
@@ -131,6 +132,7 @@ struct MovieDetailPager: View {
                         editing = record
                     } label: {
                         Image(systemName: "pencil")
+                            .foregroundStyle(Palette.ink)
                     }
                     .accessibilityLabel("编辑")
                     .disabled(record == nil)
@@ -245,7 +247,7 @@ struct MovieDetailPager: View {
             sharing = record
         } label: {
             Image(systemName: "square.and.arrow.up")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Palette.ink)
                 .frame(width: size, height: size)
                 .overlayBarGlass(circle: true)
@@ -261,7 +263,7 @@ struct MovieDetailPager: View {
         } label: {
             Image(systemName: "pencil")
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Palette.accent)
+                .foregroundStyle(Palette.ink)
                 .frame(width: size, height: size)
                 .overlayBarGlass(circle: true)
         }

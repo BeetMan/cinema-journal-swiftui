@@ -42,6 +42,11 @@ struct TicketScanner: View {
 
     private var cameraAvailable: Bool { UIImagePickerController.isSourceTypeAvailable(.camera) }
 
+    private var engineIcon: String {
+        if VisionSettings.mode == .cloud { return "cloud" }
+        return OnDeviceTicketLLM.isAvailable ? "sparkles" : "text.viewfinder"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 14) {
@@ -54,7 +59,7 @@ struct TicketScanner: View {
                         if !isReading {
                             Button(action: openSettings) {
                                 HStack(spacing: 3) {
-                                    Image(systemName: VisionSettings.mode == .cloud ? "cloud" : "sparkles")
+                                    Image(systemName: engineIcon)
                                         .font(.system(size: 9, weight: .semibold))
                                     Text(engineBadge)
                                         .lineLimit(1)
@@ -74,53 +79,49 @@ struct TicketScanner: View {
                         .foregroundStyle(detailColor)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Spacer(minLength: 0)
+                Spacer(minLength: 4)
                 if isReading {
                     Button("取消") { cancel() }
                         .font(.system(size: 13))
                         .buttonStyle(.borderless)
+                        .fixedSize()
+                } else if let image {
+                    Button {
+                        read(image)
+                    } label: {
+                        Label("重识", systemImage: "arrow.clockwise")
+                            .labelStyle(.titleAndIcon)
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .buttonStyle(.borderless)
+                    .fixedSize()
+                    .accessibilityLabel("使用当前引擎重新识别")
+                } else if showsSettingsButton {
+                    Button("去设置", action: openSettings)
+                        .font(.system(size: 13, weight: .medium))
+                        .buttonStyle(.borderless)
+                        .fixedSize()
                 }
             }
             if !isReading {
-                // 一行里有好几个按钮：要用 borderless / bordered，否则点哪儿都算点整行
                 HStack(spacing: 8) {
-                    Button { showPhotoPicker = true } label: {
-                        Label("相册", systemImage: "photo.on.rectangle")
+                    actionButton("相册", systemImage: "photo.on.rectangle") {
+                        showPhotoPicker = true
                     }
-                    .buttonStyle(.bordered)
                     if VNDocumentCameraViewController.isSupported {
                         // 纸质票：自动找边、拉正，比直接拍照好认
-                        Button { showDocumentCamera = true } label: {
-                            Label("扫描", systemImage: "doc.viewfinder")
+                        actionButton("扫描", systemImage: "doc.viewfinder") {
+                            showDocumentCamera = true
                         }
-                        .buttonStyle(.bordered)
                     } else if cameraAvailable {
-                        Button { showCamera = true } label: {
-                            Label("拍照", systemImage: "camera")
+                        actionButton("拍照", systemImage: "camera") {
+                            showCamera = true
                         }
-                        .buttonStyle(.bordered)
                     }
-                    PasteButton(supportedContentTypes: [.image]) { providers in
-                        paste(providers)
-                    }
-                    .labelStyle(.titleAndIcon)
-                    .buttonBorderShape(.capsule)
-                    Spacer(minLength: 0)
-                    if let image {
-                        Button {
-                            read(image)
-                        } label: {
-                            Label("重识", systemImage: "arrow.clockwise")
-                        }
-                        .buttonStyle(.borderless)
-                        .accessibilityLabel("使用当前引擎重新识别")
-                    } else if showsSettingsButton {
-                        Button("去设置", action: openSettings)
-                            .buttonStyle(.borderless)
+                    actionButton("粘贴", systemImage: "doc.on.clipboard") {
+                        pasteFromClipboard()
                     }
                 }
-                .font(.system(size: 13, weight: .medium))
-                .controlSize(.small)
             }
         }
         .padding(.vertical, 4)
@@ -166,6 +167,24 @@ struct TicketScanner: View {
                 .ignoresSafeArea()
         }
         .onDisappear { task?.cancel() }
+    }
+
+    private func actionButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: systemImage)
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(1)
+                .foregroundStyle(Palette.accent)
+                .frame(maxWidth: .infinity)
+                .frame(height: 36)
+                .background(Palette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .strokeBorder(Palette.accent.opacity(0.22), lineWidth: 1)
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private var isReading: Bool {
@@ -281,14 +300,19 @@ struct TicketScanner: View {
 
     // MARK: - 识别
 
-    private func paste(_ providers: [NSItemProvider]) {
-        guard let provider = providers.first(where: { $0.canLoadObject(ofClass: UIImage.self) }) else { return }
-        provider.loadObject(ofClass: UIImage.self) { object, _ in
-            let pasted = object as? UIImage
-            DispatchQueue.main.async {
-                if let pasted { read(pasted) } else { phase = .failed("剪贴板里的图片读不出来", needsSettings: false) }
+    private func pasteFromClipboard() {
+        let board = UIPasteboard.general
+        if let image = board.image {
+            read(image)
+            return
+        }
+        for type in [UTType.image.identifier, UTType.png.identifier, UTType.jpeg.identifier, UTType.heic.identifier] {
+            if let data = board.data(forPasteboardType: type), let image = UIImage(data: data) {
+                read(image)
+                return
             }
         }
+        phase = .failed("剪贴板里没有图片，先截图或复制一张票再试", needsSettings: false)
     }
 
     private func read(_ picked: UIImage) {

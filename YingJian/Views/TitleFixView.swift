@@ -15,8 +15,6 @@ struct TitleFixView: View {
         let reviews = (report?.reviews ?? []).filter { !ignored.contains($0.id) }
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                search
-
                 if !query.isEmpty {
                     searchResults
                 } else if report == nil {
@@ -46,7 +44,7 @@ struct TitleFixView: View {
                         ContentUnavailableView(
                             "没发现问题",
                             systemImage: "checkmark.seal",
-                            description: Text("可以在上面搜索片名，手动改")
+                            description: Text("可搜索片名手动修改")
                         )
                         .padding(.top, 20)
                     }
@@ -65,33 +63,14 @@ struct TitleFixView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
+        .scrollDismissesKeyboard(.interactively)
         .background(Palette.background)
         .navigationTitle("片名纠错")
         .navigationBarTitleDisplayMode(.inline)
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索片名，手动改名")
         .task(id: store.revision) { await store.refreshCleanup() }
         .sheet(item: $renaming) { TitleRenameSheet(title: $0.title) }
         .sheet(item: $picking) { PosterPickerSheet(title: $0.title) }
-    }
-
-    private var search: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "magnifyingglass")
-                .foregroundStyle(Palette.muted)
-            TextField("搜索片名，手动改名", text: $query)
-                .submitLabel(.search)
-                .autocorrectionDisabled()
-            if !query.isEmpty {
-                Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(Palette.muted)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("清除")
-            }
-        }
-        .font(.system(size: 15))
-        .padding(.horizontal, 14)
-        .padding(.vertical, 11)
-        .card(radius: 14)
     }
 
     private var searchResults: some View {
@@ -297,8 +276,8 @@ private struct ReviewCard: View {
                         .buttonStyle(.borderedProminent)
                         .foregroundStyle(.black.opacity(0.85))
                     Menu {
-                        Button("改用「\(cleanedName(review.match.title))」做片名", systemImage: "character.cursor.ibeam", action: rename)
-                        Button("没问题，不再提示", systemImage: "checkmark", action: ignore)
+                        Button("改用「\(cleanedName(review.match.title))」做片名", systemImage: "pencil", action: rename)
+                        Button("没问题，不再提示", systemImage: "eye.slash", action: ignore)
                     } label: {
                         Text("其他")
                     }

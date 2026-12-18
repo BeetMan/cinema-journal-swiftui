@@ -308,7 +308,7 @@ private struct Masthead: View {
                 Text(label)
                 if linked {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.system(size: 9, weight: .bold))
                         .foregroundStyle(Palette.accent)
                 }
             }

@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import MovieTrackerCore
 
 /// 设置：同步、识别电影票、海报（TMDB Key）、评分（OMDb Key）、外观
@@ -20,6 +21,22 @@ struct SettingsView: View {
     @State private var omdbCheck: KeyCheck = .idle
     /// 从识别设置页回来时刷新摘要
     @State private var visionSummary = VisionSettings.settingsSummary
+    @State private var exportItem: ExportItem?
+    @State private var showExporter = false
+    @State private var showImporter = false
+    @State private var pendingImport: ParsedImport?
+    @State private var transferNotice: TransferNotice?
+
+    private struct ExportItem {
+        let document: BackupFileDocument
+        let contentType: UTType
+        let filename: String
+    }
+
+    private enum TransferNotice: Equatable {
+        case success(String)
+        case failure(String)
+    }
 
     /// open：直接打开某一页（首页还没配同步时点同步按钮、识别时还没填 Key）
     init(open route: Route? = nil) {
@@ -30,6 +47,7 @@ struct SettingsView: View {
         NavigationStack(path: $path) {
             Form {
                 syncSection
+                dataSection
                 visionSection
                 posterSection
                 ratingSection
@@ -74,6 +92,50 @@ struct SettingsView: View {
         .onChange(of: omdbKey) { omdbCheck = .idle }
         // 下滑关掉也保存，和系统设置的习惯一致
         .onDisappear { saveKey() }
+        .fileExporter(
+            isPresented: $showExporter,
+            document: exportItem?.document,
+            contentType: exportItem?.contentType ?? .json,
+            defaultFilename: exportItem?.filename ?? "影见观影记录.json"
+        ) { result in
+            exportItem = nil
+            switch result {
+            case .success:
+                transferNotice = .success("已导出备份文件")
+            case .failure(let error):
+                transferNotice = .failure("导出失败：\(error.localizedDescription)")
+            }
+        }
+        .fileImporter(
+            isPresented: $showImporter,
+            allowedContentTypes: [.json, .commaSeparatedText, .plainText],
+            allowsMultipleSelection: false
+        ) { result in
+            handleImportResult(result)
+        }
+        .confirmationDialog(
+            "导入观影记录",
+            isPresented: Binding(get: { pendingImport != nil }, set: { if !$0 { pendingImport = nil } }),
+            titleVisibility: .visible,
+            presenting: pendingImport
+        ) { parsed in
+            Button("合并导入（保留现有，自动去重）") {
+                let res = store.mergeImported(parsed.records)
+                transferNotice = .success("已合并导入 \(res.added) 条（跳过 \(res.skipped) 条重复）")
+                pendingImport = nil
+            }
+            Button("替换全部现有记录", role: .destructive) {
+                store.replaceImported(parsed.records)
+                transferNotice = .success("已替换导入 \(parsed.records.count) 条记录")
+                pendingImport = nil
+            }
+            Button("取消", role: .cancel) {
+                pendingImport = nil
+            }
+        } message: { parsed in
+            let droppedNote = parsed.dropped > 0 ? "（另有 \(parsed.dropped) 条空片名行已忽略）" : ""
+            Text("读取到 \(parsed.records.count) 条有效记录\(droppedNote)，请选择导入方式：")
+        }
     }
 
     // MARK: - 识别电影票
@@ -119,9 +181,9 @@ struct SettingsView: View {
                 }
             }
             if let omdbKeyError {
-                Label(omdbKeyError.localizedDescription, systemImage: "exclamationmark.triangle")
+                Label(omdbKeyError.localizedDescription, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color(light: 0xDC2626, dark: 0xFB7185))
             }
         } header: {
             Text("IMDb 评分")
@@ -143,7 +205,7 @@ struct SettingsView: View {
                     Task { await store.syncNow() }
                 } label: {
                     HStack {
-                        Text("立即同步")
+                        Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
                         Spacer()
                         if store.isSyncing { ProgressView() }
                     }
@@ -151,9 +213,9 @@ struct SettingsView: View {
                 .disabled(store.isSyncing)
             }
             if let error = store.syncError {
-                Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
+                Label(error.localizedDescription, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color(light: 0xDC2626, dark: 0xFB7185))
             }
         } header: {
             Text("同步")
@@ -169,6 +231,102 @@ struct SettingsView: View {
         if store.syncError != nil { return "上次失败" }
         if let date = store.lastSyncDate { return date.formatted(.relative(presentation: .named)) }
         return config.autoSync ? "自动同步" : "已设置"
+    }
+
+    // MARK: - 本地备份与导入
+
+    private var dataSection: some View {
+        Section {
+            Button {
+                startExportJSON()
+            } label: {
+                Label("导出 JSON", systemImage: "doc.text")
+            }
+            .disabled(store.records.isEmpty)
+
+            Button {
+                startExportCSV()
+            } label: {
+                Label("导出 CSV", systemImage: "tablecells")
+            }
+            .disabled(store.records.isEmpty)
+
+            Button {
+                showImporter = true
+            } label: {
+                Label("导入 JSON / CSV", systemImage: "tray.and.arrow.down")
+            }
+
+            if let transferNotice {
+                switch transferNotice {
+                case .success(let message):
+                    Label(message, systemImage: "checkmark.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color(light: 0x059669, dark: 0x34D399))
+                case .failure(let message):
+                    Label(message, systemImage: "exclamationmark.triangle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color(light: 0xDC2626, dark: 0xFB7185))
+                }
+            }
+        } header: {
+            Text("数据备份与导入")
+        } footer: {
+            Text("JSON / CSV 格式与网页版、桌面版通用；合并导入按「片名 + 日期 + 影院 + 座位」自动去重")
+        }
+        .listRowBackground(Palette.surface)
+    }
+
+    private func startExportJSON() {
+        do {
+            let data = try RecordTransfer.exportJSON(store.records)
+            exportItem = ExportItem(
+                document: BackupFileDocument(data: data),
+                contentType: .json,
+                filename: "观影数据库_\(todayStamp).json"
+            )
+            showExporter = true
+        } catch {
+            transferNotice = .failure("导出失败：\(error.localizedDescription)")
+        }
+    }
+
+    private func startExportCSV() {
+        let data = RecordTransfer.exportCSV(store.records)
+        exportItem = ExportItem(
+            document: BackupFileDocument(data: data),
+            contentType: .commaSeparatedText,
+            filename: "观影数据库_\(todayStamp).csv"
+        )
+        showExporter = true
+    }
+
+    private func handleImportResult(_ result: Result<[URL], Error>) {
+        switch result {
+        case .failure(let error):
+            transferNotice = .failure("读取文件失败：\(error.localizedDescription)")
+        case .success(let urls):
+            guard let url = urls.first else { return }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                let data = try Data(contentsOf: url)
+                let parsed = try RecordTransfer.parse(data: data, fileExtension: url.pathExtension)
+                if parsed.records.isEmpty {
+                    transferNotice = .failure("文件里没有可导入的有效记录")
+                } else {
+                    transferNotice = nil
+                    pendingImport = parsed
+                }
+            } catch {
+                transferNotice = .failure(error.localizedDescription)
+            }
+        }
+    }
+
+    private var todayStamp: String {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: .now)
+        return String(format: "%04ld%02ld%02ld", c.year ?? 0, c.month ?? 0, c.day ?? 0)
     }
 
     // MARK: - 海报
@@ -205,9 +363,9 @@ struct SettingsView: View {
     @ViewBuilder
     private var posterStatus: some View {
         if let error = keyError ?? store.posterError {
-            Label(error.localizedDescription, systemImage: "exclamationmark.triangle")
+            Label(error.localizedDescription, systemImage: "exclamationmark.triangle.fill")
                 .font(.caption)
-                .foregroundStyle(.red)
+                .foregroundStyle(Color(light: 0xDC2626, dark: 0xFB7185))
         } else if !store.matchingPosterKeys.isEmpty {
             HStack(spacing: 10) {
                 ProgressView()
@@ -253,5 +411,23 @@ struct SettingsView: View {
 
     private var version: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+    }
+}
+
+private struct BackupFileDocument: FileDocument {
+    static var readableContentTypes: [UTType] { [.json, .commaSeparatedText] }
+
+    let data: Data
+
+    init(data: Data) {
+        self.data = data
+    }
+
+    init(configuration: ReadConfiguration) throws {
+        data = configuration.file.regularFileContents ?? Data()
+    }
+
+    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
+        FileWrapper(regularFileWithContents: data)
     }
 }

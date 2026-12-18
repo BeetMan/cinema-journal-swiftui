@@ -30,8 +30,8 @@ struct PosterPickerSheet: View {
                     )
                     .listRowBackground(Color.clear)
                 } else if let error {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(Color(light: 0xDC2626, dark: 0xFB7185))
                         .listRowBackground(Palette.surface)
                 } else if searching && results.isEmpty {
                     HStack { Spacer(); ProgressView(); Spacer() }

@@ -74,6 +74,7 @@ struct CinemaOverviewView: View {
                     }
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
+                        .foregroundStyle(Palette.ink)
                 }
                 .accessibilityLabel("排序")
             }
@@ -225,7 +226,7 @@ private struct OverviewHeader: View {
             if let top = known.first {
                 NavigationLink(value: ToolRoute.cinema(top.name)) {
                     HStack(spacing: 14) {
-                        ChainBadge(chain: top.chain, size: 46)
+                        ChainBadge(chain: top.chain, size: 46, date: top.lastDate)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("最常去").eyebrow(Palette.amber)
                             Text(top.name)
@@ -327,7 +328,7 @@ private struct CinemaMergeEntryCard: View {
 
                 Image(systemName: "chevron.right")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Palette.muted)
+                    .foregroundStyle(Palette.muted.opacity(0.75))
             }
             .padding(.horizontal, 14)
             .padding(.vertical, 12)
@@ -365,7 +366,7 @@ struct CinemaRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            ChainBadge(chain: cinema.chain)
+            ChainBadge(chain: cinema.chain, date: cinema.lastDate)
             VStack(alignment: .leading, spacing: 4) {
                 Text(cinema.displayName)
                     .font(.system(size: 15, weight: .medium))

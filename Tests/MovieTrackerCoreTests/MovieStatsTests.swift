@@ -160,5 +160,6 @@ import Testing
         #expect(stats.topCinemas.first?.name == "万达影城（CBD店）")
         #expect(stats.topCinemas.first?.chain == "万达")
         #expect(stats.topCinemas.first?.count == 3)
+        #expect(stats.topCinemas.first?.latestDate == "2026.05.?")
     }
 }

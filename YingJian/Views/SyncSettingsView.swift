@@ -69,7 +69,7 @@ struct SyncSettingsView: View {
                     Task { await saveAndSync() }
                 } label: {
                     HStack {
-                        Text("立即同步")
+                        Label("立即同步", systemImage: "arrow.triangle.2.circlepath")
                         Spacer()
                         if store.isSyncing {
                             ProgressView().scaleEffect(0.8)
@@ -79,12 +79,12 @@ struct SyncSettingsView: View {
                 .disabled(!isComplete || store.isSyncing)
 
                 if let err = saveError ?? store.syncError {
-                    Label(err.localizedDescription, systemImage: "exclamationmark.triangle")
+                    Label(err.localizedDescription, systemImage: "exclamationmark.triangle.fill")
                         .font(.caption)
-                        .foregroundStyle(.red)
+                        .foregroundStyle(Color(light: 0xDC2626, dark: 0xFB7185))
                 }
                 if let date = store.lastSyncDate {
-                    Label("上次同步：\(date.formatted(.relative(presentation: .named)))", systemImage: "checkmark.circle")
+                    Label("上次同步：\(date.formatted(.relative(presentation: .named)))", systemImage: "checkmark.circle.fill")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }

@@ -181,9 +181,9 @@ struct VisionSettingsView: View {
                 runCheck()
             }
             if let saveError {
-                Label(saveError, systemImage: "exclamationmark.triangle")
+                Label(saveError, systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundStyle(Color(light: 0xDC2626, dark: 0xFB7185))
             }
         } header: {
             Text("API Key")

@@ -67,14 +67,16 @@ public struct MovieStats: Equatable, Sendable {
         public let chain: String
         public let region: String
         public let count: Int
+        public let latestDate: String
 
         public var id: String { name }
 
-        public init(name: String, chain: String, region: String, count: Int) {
+        public init(name: String, chain: String, region: String, count: Int, latestDate: String = "") {
             self.name = name
             self.chain = chain
             self.region = region
             self.count = count
+            self.latestDate = latestDate
         }
     }
 
@@ -283,8 +285,14 @@ public struct MovieStats: Equatable, Sendable {
         // 常去影院 TOP N
         let regionMap = learnRegionMap(filtered)
         var cinemaCounts: [String: Int] = [:]
+        var cinemaLatestDate: [String: String] = [:]
         for record in knownCinemaRecords {
             cinemaCounts[record.cinema, default: 0] += 1
+            if let existing = cinemaLatestDate[record.cinema] {
+                if record.date > existing { cinemaLatestDate[record.cinema] = record.date }
+            } else {
+                cinemaLatestDate[record.cinema] = record.date
+            }
         }
         topCinemas = Array(
             cinemaCounts
@@ -293,7 +301,8 @@ public struct MovieStats: Equatable, Sendable {
                         name: name,
                         chain: cinemaChain(name),
                         region: regionMap[name] ?? "",
-                        count: count
+                        count: count,
+                        latestDate: cinemaLatestDate[name] ?? ""
                     )
                 }
                 .sorted { a, b in

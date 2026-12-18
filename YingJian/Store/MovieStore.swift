@@ -97,6 +97,30 @@ final class MovieStore {
         changed()
     }
 
+    // MARK: - 本地导入
+
+    @discardableResult
+    func mergeImported(_ list: [MovieRecord]) -> (added: Int, skipped: Int) {
+        let result = RecordTransfer.mergeInto(existing: payload.records, incoming: list, now: now())
+        if result.added > 0 {
+            let liveIDs = Set(result.records.map(\.id))
+            var next = payload
+            next.records = result.records
+            next.tombstones.removeAll { liveIDs.contains($0.id) }
+            apply(next)
+            changed()
+            matchMissingPosters()
+        }
+        return (result.added, result.skipped)
+    }
+
+    func replaceImported(_ list: [MovieRecord]) {
+        let next = RecordTransfer.replacePayload(payload, with: list, now: now())
+        apply(next)
+        changed()
+        matchMissingPosters()
+    }
+
     // MARK: - 整理（只改已有字段，各版本照常同步）
 
     /// 几家影院合成一个名字，或给一家影院改名；返回改动的记录数

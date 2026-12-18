@@ -370,7 +370,7 @@ struct TicketShareCardView: View {
                 .foregroundStyle(pal.muted)
             HStack(spacing: 8) {
                 if !isUnknownCinema(record.cinema) {
-                    ChainBadge(chain: cinemaChain(record.cinema), size: 22)
+                    ChainBadge(chain: cinemaChain(record.cinema), size: 22, date: record.date)
                 }
                 Text(record.cinema.isEmpty ? "—" : record.cinema)
                     .font(.system(size: 14, weight: .medium))
@@ -688,7 +688,7 @@ struct AnnualReviewCardView: View {
                     VStack(spacing: 8) {
                         ForEach(cinemas) { cinema in
                             HStack(spacing: 8) {
-                                ChainBadge(chain: cinema.chain, size: 22)
+                                ChainBadge(chain: cinema.chain, size: 22, date: cinema.latestDate)
                                 Text(cinema.name)
                                     .font(.system(size: 12.5, weight: .medium))
                                     .foregroundStyle(pal.ink)

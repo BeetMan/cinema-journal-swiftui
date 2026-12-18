@@ -106,6 +106,7 @@ struct StatsView: View {
                         reviewShare = ReviewShareTarget(year: defaultYear, availableYears: availableYears)
                     } label: {
                         Image(systemName: "square.and.arrow.up")
+                            .foregroundStyle(Palette.ink)
                     }
                     .accessibilityLabel("年度报告")
                 }
@@ -846,7 +847,7 @@ private struct TopCinemasCard: View {
                                         .foregroundStyle(index < 3 ? Palette.accent : Palette.muted)
                                         .frame(width: 20, alignment: .leading)
 
-                                    ChainBadge(chain: item.chain, size: 30)
+                                    ChainBadge(chain: item.chain, size: 30, date: item.latestDate)
 
                                     VStack(alignment: .leading, spacing: 1) {
                                         Text(item.name)
@@ -1055,8 +1056,8 @@ private struct RewatchedCard: View {
                                     }
 
                                     Image(systemName: "chevron.right")
-                                        .font(.system(size: 11, weight: .semibold))
-                                        .foregroundStyle(Palette.muted.opacity(0.7))
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(Palette.muted.opacity(0.75))
                                 }
                                 .contentShape(Rectangle())
                             }

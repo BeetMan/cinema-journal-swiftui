@@ -1,75 +1,41 @@
 import SwiftUI
 import MovieTrackerCore
 
-/// 按顶栏搜索按钮后展开的搜索层：默认不占首页空间，点「取消」回到原滚动位置
-struct SearchOverlay: View {
-    @Binding var query: String
+/// 点顶栏搜索按钮进入的搜索页：使用系统原生 `.searchable`，默认不占用首页空间
+struct SearchView: View {
     let zoom: Namespace.ID
-    let onClose: () -> Void
 
     @Environment(MovieStore.self) private var store
-    @FocusState private var focused: Bool
+    @State private var query = ""
+    @State private var searchActive = false
+    @State private var didAutoFocus = false
 
     private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        VStack(spacing: 0) {
-            searchBar
-            Rectangle()
-                .fill(Palette.hairline)
-                .frame(height: 0.5)
+        Group {
             if trimmed.isEmpty {
                 suggestions
             } else {
                 SearchResultsView(query: trimmed, zoom: zoom)
             }
         }
-        .background(Palette.background.ignoresSafeArea())
+        .background(Palette.background)
+        .navigationTitle("搜索")
+        .navigationBarTitleDisplayMode(.inline)
+        .searchable(
+            text: $query,
+            isPresented: $searchActive,
+            placement: .navigationBarDrawer(displayMode: .always),
+            prompt: "片名、影院、城市、制式、备注"
+        )
         .onAppear {
-            if trimmed.isEmpty { focused = true }
-        }
-    }
-
-    private var searchBar: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 15, weight: .medium))
-                    .foregroundStyle(Palette.muted)
-                TextField("片名、影院、城市、制式、备注", text: $query)
-                    .font(.system(size: 16))
-                    .foregroundStyle(Palette.ink)
-                    .focused($focused)
-                    .submitLabel(.search)
-                    .autocorrectionDisabled()
-                if !query.isEmpty {
-                    Button {
-                        query = ""
-                        focused = true
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 16))
-                            .foregroundStyle(Palette.muted)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("清除搜索词")
-                }
+            guard !didAutoFocus, trimmed.isEmpty else { return }
+            didAutoFocus = true
+            DispatchQueue.main.async {
+                searchActive = true
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(Palette.surface, in: Capsule())
-            .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
-
-            Button("取消") {
-                focused = false
-                onClose()
-            }
-            .font(.system(size: 16, weight: .medium))
-            .foregroundStyle(Palette.accent)
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 8)
-        .padding(.bottom, 10)
     }
 
     /// 还没输入时列出常用城市与制式，点一下直接搜
@@ -113,7 +79,7 @@ struct SearchOverlay: View {
     private func suggestionChip(_ text: String) -> some View {
         Button {
             query = text
-            focused = false
+            searchActive = false
         } label: {
             Text(text)
                 .font(.system(size: 13, weight: .medium))
@@ -176,7 +142,7 @@ struct SearchResultsView: View {
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .scrollDismissesKeyboard(.immediately)
+        .scrollDismissesKeyboard(.interactively)
         .background(Palette.background)
         .overlay {
             if records.isEmpty && cinemas.isEmpty {
@@ -247,7 +213,7 @@ private struct CinemaResultRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
-            ChainBadge(chain: cinema.chain, size: 40)
+            ChainBadge(chain: cinema.chain, size: 40, date: cinema.lastDate)
             VStack(alignment: .leading, spacing: 4) {
                 Text(cinema.name)
                     .font(.system(size: 15, weight: .semibold))

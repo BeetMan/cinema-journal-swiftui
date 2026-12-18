@@ -120,7 +120,7 @@ let cinemaChains: [(keyword: String, name: String)] = [
     ("华夏", "华夏"), ("保利", "保利"), ("百老汇", "百老汇"), ("嘉禾", "嘉禾"), ("mcl", "MCL"),
     ("星美", "星美"), ("太平洋", "太平洋"), ("苏宁", "苏宁"), ("文投", "文投"), ("喜满客", "喜满客"),
     ("海岸", "海岸"), ("宝能", "宝能"), ("银兴", "银兴"), ("新天地", "新天地"), ("嘉华", "嘉华"),
-    ("百丽宫", "百丽宫"), ("cinema city", "Cinema City"), ("amc", "AMC"), ("cinemark", "Cinemark"),
+    ("百丽宫", "百丽宫"), ("飞扬", "飞扬"), ("cinema city", "Cinema City"), ("amc", "AMC"), ("cinemark", "Cinemark"),
 ]
 
 /// 院线 Logo 图片的名字（Assets 里是 chain-<这个>）；键是上面的统一名称
@@ -132,12 +132,22 @@ let chainLogoSlugs: [String: String] = [
     "保利": "poly", "百老汇": "broadway", "嘉禾": "goldenharvest", "MCL": "mcl", "星美": "stellar",
     "太平洋": "pacific", "苏宁": "suning", "文投": "wentou", "喜满客": "ximanke", "海岸": "haian",
     "宝能": "baoneng", "银兴": "yinxing", "新天地": "xintiandi", "嘉华": "jiahua", "百丽宫": "palace",
-    "Cinema City": "cinemacity", "AMC": "amc", "Cinemark": "cinemark",
+    "飞扬": "feiyang", "Cinema City": "cinemacity", "AMC": "amc", "Cinemark": "cinemark",
 ]
 
+/// 万达电影官宣完成工商变更并正式更名「儒意电影」（Rtime）的日期节点（2026-04-19 官宣工商变更，2026-04-20 证券简称正式启用）
+public let wandaRebrandDate = "2026.04.20"
+
 /// 院线 Logo 图片在 Assets 里的名字；不在上面名单里的院线为 nil
-public func chainLogoName(_ chain: String) -> String? {
-    chainLogoSlugs[chain].map { "chain-" + $0 }
+public func chainLogoName(_ chain: String, on date: String? = nil) -> String? {
+    if chain == "万达" {
+        if let raw = date?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+            let normalized = raw.replacingOccurrences(of: "-", with: ".")
+            return normalized >= wandaRebrandDate ? "chain-wanda-rtime" : "chain-wanda"
+        }
+        return "chain-wanda-rtime"
+    }
+    return chainLogoSlugs[chain].map { "chain-" + $0 }
 }
 
 /// 不区分影院的通用词：影城、国际、IMAX、店……按长的先删

@@ -21,6 +21,7 @@ struct DetailRoute: Hashable {
 
 /// 影院总览与整理相关页面的路由
 enum ToolRoute: Hashable {
+    case search
     case stats
     case cinemas
     case cinema(String)
@@ -42,13 +43,11 @@ struct ContentView: View {
     @State private var path = NavigationPath()
     @State private var sheet: HomeSheet?
     @State private var screening: Screening?
-    @State private var query = ""
-    @State private var searching = false
     @State private var ticketTransition = TicketTransitionController()
     @Namespace private var zoom
 
     private var showFAB: Bool {
-        !store.records.isEmpty && !searching
+        !store.records.isEmpty
     }
 
     var body: some View {
@@ -67,23 +66,11 @@ struct ContentView: View {
                             Button("设置同步") { sheet = .syncSettings }
                         }
                     } else {
-                        // 搜索层盖在首页上面，首页不销毁，搜完回来还在原来的位置
-                        ZStack {
-                            HomeView(
-                                zoom: zoom,
-                                play: { screening = $0 },
-                                pushDetail: pushDetail
-                            )
-                            if searching {
-                                SearchOverlay(query: $query, zoom: zoom) {
-                                    withAnimation(.snappy(duration: 0.22)) {
-                                        searching = false
-                                        query = ""
-                                    }
-                                }
-                                .transition(.opacity)
-                            }
-                        }
+                        HomeView(
+                            zoom: zoom,
+                            play: { screening = $0 },
+                            pushDetail: pushDetail
+                        )
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
@@ -101,7 +88,6 @@ struct ContentView: View {
                 .animation(.snappy(duration: 0.24), value: showFAB)
                 .background(Palette.background)
                 .navigationBarTitleDisplayMode(.inline)
-                .toolbar(searching ? .hidden : .visible, for: .navigationBar)
                 .navigationDestination(for: DetailRoute.self) { route in
                     if route.transition == .zoom {
                         MovieDetailPager(route: route)
@@ -115,6 +101,7 @@ struct ContentView: View {
                 .navigationDestination(for: ToolRoute.self) { route in
                     Group {
                         switch route {
+                        case .search: SearchView(zoom: zoom)
                         case .stats: StatsView(zoom: zoom)
                         case .cinemas: CinemaOverviewView()
                         case .cinema(let name): CinemaDetailView(name: name, zoom: zoom)
@@ -127,8 +114,11 @@ struct ContentView: View {
                 .toolbar {
                     ToolbarItem(placement: .topBarLeading) {
                         if !store.records.isEmpty {
-                            NavigationLink(value: ToolRoute.stats) {
+                            Button {
+                                path.append(ToolRoute.stats)
+                            } label: {
                                 Image(systemName: "chart.bar")
+                                    .foregroundStyle(Palette.ink)
                             }
                             .accessibilityLabel("观影统计")
                         }
@@ -136,11 +126,10 @@ struct ContentView: View {
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         if !store.records.isEmpty {
                             Button {
-                                withAnimation(.snappy(duration: 0.22)) {
-                                    searching = true
-                                }
+                                path.append(ToolRoute.search)
                             } label: {
                                 Image(systemName: "magnifyingglass")
+                                    .foregroundStyle(Palette.ink)
                             }
                             .accessibilityLabel("搜索")
                         }
@@ -231,6 +220,7 @@ struct ContentView: View {
             }
         } label: {
             Image(systemName: "ellipsis")
+                .foregroundStyle(Palette.ink)
         }
         .accessibilityLabel("更多")
     }
@@ -245,6 +235,7 @@ struct ContentView: View {
             Image(systemName: store.syncError == nil
                   ? "arrow.triangle.2.circlepath"
                   : "exclamationmark.arrow.triangle.2.circlepath")
+                .foregroundStyle(store.syncError == nil ? Palette.ink : Palette.accent)
                 .symbolEffect(.pulse, isActive: store.isSyncing)
         } primaryAction: {
             if store.syncConfig == nil {

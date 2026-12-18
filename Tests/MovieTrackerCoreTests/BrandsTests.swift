@@ -58,7 +58,8 @@ import Testing
     for chain in Set(cinemaChains.map(\.name)) {
         #expect(chainLogoName(chain) != nil, "\(chain) 没有 Logo 名字")
     }
-    #expect(chainLogoName(cinemaChain("万达影城（CBD万达广场IMAX店）")) == "chain-wanda")
+    #expect(chainLogoName(cinemaChain("万达影城（CBD万达广场IMAX店）")) == "chain-wanda-rtime")
+    #expect(chainLogoName(cinemaChain("万达影城（CBD万达广场IMAX店）"), on: "2024.08.01") == "chain-wanda")
     #expect(chainLogoName(cinemaChain("SFC上影影城（港汇永华IMAX店）")) == "chain-sfc")
     #expect(chainLogoName(cinemaChain("格莱美艺术影城")) == nil)
 }

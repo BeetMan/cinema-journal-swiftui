@@ -54,7 +54,8 @@ struct CinemaDetailView: View {
                     Button("并入其他影院", systemImage: "arrow.triangle.merge") { sheet = .merge }
                     Button("设置城市", systemImage: "mappin.and.ellipse") { sheet = .region }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Image(systemName: "ellipsis")
+                        .foregroundStyle(Palette.ink)
                 }
                 .accessibilityLabel("整理这家影院")
                 .disabled(records.isEmpty)
@@ -73,7 +74,7 @@ struct CinemaDetailView: View {
 
     private func header(_ c: CinemaSummary) -> some View {
         HStack(alignment: .center, spacing: 16) {
-            ChainBadge(chain: c.chain, size: 60)
+            ChainBadge(chain: c.chain, size: 60, date: c.lastDate)
             VStack(alignment: .leading, spacing: 8) {
                 Text(c.displayName)
                     .font(.system(size: wide ? 30 : 24, weight: .bold))
