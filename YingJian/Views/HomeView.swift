@@ -481,13 +481,15 @@ struct PosterTile: View {
                 HStack(spacing: 5) {
                     Text(verbatim: RecordDate.short(record.date))
                         .font(Typeface.mono(11))
+                        .fixedSize()
+                        .layoutPriority(1)
                     if !record.shortFormat.isEmpty {
                         Circle()
-                            .fill(record.brandColor)
+                            .fill(record.shortFormat.hasPrefix("杜比") ? brandTint(formatBrandColor("杜比视界")) : record.brandColor)
                             .frame(width: 5, height: 5)
-                        Text(record.shortFormat)
-                            .font(.system(size: 11))
-                            .lineLimit(1)
+                            .fixedSize()
+                        MarqueeText(text: record.shortFormat, font: .system(size: 11))
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
                 .foregroundStyle(Palette.muted)
@@ -496,6 +498,78 @@ struct PosterTile: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// 文本放不下时才启用的轻量横向循环滚动标签；放得下时保持静止，尊重减弱动态效果
+private struct MarqueeText: View {
+    let text: String
+    let font: Font
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var containerWidth: CGFloat = 0
+    @State private var textWidth: CGFloat = 0
+    @State private var startTime = Date()
+
+    private let gap: CGFloat = 20
+    private let speed: CGFloat = 22
+    private let pause: TimeInterval = 1.4
+
+    private var overflows: Bool {
+        containerWidth > 0 && textWidth > containerWidth + 0.5
+    }
+
+    var body: some View {
+        // 用单行占位决定宽度与高度，测量文字与滚动层都挂在 overlay 里，绝不撑宽 PosterTile
+        Text(verbatim: overflows && !reduceMotion ? " " : text)
+            .font(font)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityLabel(text)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
+            .overlay(alignment: .leading) {
+                Text(verbatim: text)
+                    .font(font)
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
+                    .hidden()
+                    .accessibilityHidden(true)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
+            }
+            .overlay(alignment: .leading) {
+                if overflows && !reduceMotion {
+                    let cycle = textWidth + gap
+                    let scrollDuration = Double(cycle / speed)
+                    let totalPeriod = pause + scrollDuration
+                    TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
+                        let elapsed = max(0, context.date.timeIntervalSince(startTime))
+                        let t = elapsed.truncatingRemainder(dividingBy: totalPeriod)
+                        let offset: CGFloat = t < pause ? 0 : -CGFloat((t - pause) * Double(speed))
+                        HStack(spacing: gap) {
+                            Text(verbatim: text).font(font).lineLimit(1).fixedSize()
+                            Text(verbatim: text).font(font).lineLimit(1).fixedSize()
+                        }
+                        .offset(x: offset)
+                        .frame(width: containerWidth, alignment: .leading)
+                        .mask {
+                            HStack(spacing: 0) {
+                                LinearGradient(
+                                    colors: [t < pause ? .black : .clear, .black],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                                .frame(width: 4)
+                                Color.black
+                                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: 8)
+                            }
+                        }
+                    }
+                    .onAppear { startTime = Date() }
+                    .accessibilityHidden(true)
+                }
+            }
+            .clipped()
     }
 }
 

@@ -41,14 +41,14 @@ import Testing
 }
 
 @Test func hallColorsFollowTheStatistics() {
-    #expect(specialHall("IMAX GT")?.colorHex == formatBrandColor("激光 IMAX"))
-    #expect(specialHall("IMAX GT 胶片")?.colorHex == formatBrandColor("IMAX（胶片）"))
-    #expect(specialHall("IMAX 球幕")?.colorHex == formatBrandColor("IMAX（球幕）"))
-    #expect(specialHall("IMAX COLA")?.colorHex == formatBrandColor("激光 IMAX"))
-    #expect(specialHall("IMAX Xenon")?.colorHex == formatBrandColor("IMAX（氙灯）"))
+    #expect(specialHall("IMAX GT")?.colorHex == formatBrandColor("IMAX 激光"))
+    #expect(specialHall("IMAX GT 胶片")?.colorHex == formatBrandColor("IMAX 胶片"))
+    #expect(specialHall("IMAX 球幕")?.colorHex == formatBrandColor("IMAX 球幕"))
+    #expect(specialHall("IMAX COLA")?.colorHex == formatBrandColor("IMAX 激光"))
+    #expect(specialHall("IMAX Xenon")?.colorHex == formatBrandColor("IMAX 氙灯"))
     #expect(specialHall("球幕影院")?.colorHex == formatBrandColor("球幕"))
     #expect(filmFormat("35mm 胶片").colorHex == formatBrandColor("胶片"))
-    #expect(filmFormat("IMAX 70mm 胶片").colorHex == formatBrandColor("IMAX（胶片）"))
+    #expect(filmFormat("IMAX 70mm 胶片").colorHex == formatBrandColor("IMAX 胶片"))
     #expect(specialHall("杜比影院")?.colorHex == formatBrandColor("杜比视界"))
 }
 

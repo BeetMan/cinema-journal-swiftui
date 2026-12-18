@@ -111,7 +111,7 @@ extension FormatBrand {
     /// 标签用的品牌色（0xRRGGBB），和统计里制式类别的颜色一致
     public var colorHex: UInt32 {
         let category: String = switch self {
-        case .imax: "IMAX（氙灯）"
+        case .imax: "IMAX 氙灯"
         case .dolbyCinema, .dolbyVisionAtmos, .dolbyVision, .dolbyAtmos: "杜比视界"
         case .cinity, .cled: "CINITY"
         case .cgs: "中国巨幕"
@@ -158,9 +158,9 @@ public struct FilmFormat: Equatable, Sendable {
     public var colorHex: UInt32 {
         if let brand {
             if brand == .imax, let extra {
-                if extra.containsAny(["胶片", "film", "70mm", "15/70"]) { return formatBrandColor("IMAX（胶片）") }
-                if extra.containsAny(["球幕", "dome", "omnimax"]) { return formatBrandColor("IMAX（球幕）") }
-                if extra.containsAny(["激光", "laser", "cola", "xt", "gt"]) { return formatBrandColor("激光 IMAX") }
+                if extra.containsAny(["胶片", "film", "70mm", "15/70"]) { return formatBrandColor("IMAX 胶片") }
+                if extra.containsAny(["球幕", "dome", "omnimax"]) { return formatBrandColor("IMAX 球幕") }
+                if extra.containsAny(["激光", "laser", "cola", "xt", "gt"]) { return formatBrandColor("IMAX 激光") }
             }
             return brand.colorHex
         }
@@ -197,9 +197,9 @@ public struct SpecialHall: Equatable, Sendable {
             return formatBrandColor("")
         }
         if brand == .imax, let variant {
-            if variant.containsAny(["胶片", "film", "70mm", "15/70"]) { return formatBrandColor("IMAX（胶片）") }
-            if variant.containsAny(["球幕", "dome", "omnimax"]) { return formatBrandColor("IMAX（球幕）") }
-            if variant.containsAny(["激光", "laser", "cola", "xt", "gt"]) { return formatBrandColor("激光 IMAX") }
+            if variant.containsAny(["胶片", "film", "70mm", "15/70"]) { return formatBrandColor("IMAX 胶片") }
+            if variant.containsAny(["球幕", "dome", "omnimax"]) { return formatBrandColor("IMAX 球幕") }
+            if variant.containsAny(["激光", "laser", "cola", "xt", "gt"]) { return formatBrandColor("IMAX 激光") }
         }
         return brand.colorHex
     }

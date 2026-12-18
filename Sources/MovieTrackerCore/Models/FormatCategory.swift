@@ -13,18 +13,18 @@ public func formatCategory(format: String, special: String?) -> String {
     if either("杜比影院") || either("杜比视界") { return "杜比视界" }
     if either("CINITY") { return "CINITY" }
     if either("IMAX") {
-        // 胶片（15/70mm）和球幕（OMNIMAX/Dome）先于激光/GT 判断，避免「IMAX GT 胶片」误归入激光 IMAX
+        // 胶片（15/70mm）和球幕（OMNIMAX/Dome）先于激光/GT 判断，避免「IMAX GT 胶片」误归入 IMAX 激光
         if eitherIgnoringCase("胶片") || eitherIgnoringCase("70mm") || eitherIgnoringCase("15/70") || eitherIgnoringCase("film") {
-            return "IMAX（胶片）"
+            return "IMAX 胶片"
         }
         if eitherIgnoringCase("球幕") || eitherIgnoringCase("dome") || eitherIgnoringCase("omnimax") {
-            return "IMAX（球幕）"
+            return "IMAX 球幕"
         }
         if s.contains("激光") || s.contains("COLA") || s.contains("CoLa") || s.contains("XT") || s.contains("GT")
             || eitherIgnoringCase("laser") || f.contains("激光") {
-            return "激光 IMAX"
+            return "IMAX 激光"
         }
-        return "IMAX（氙灯）"
+        return "IMAX 氙灯"
     }
     if eitherIgnoringCase("中国巨幕") || eitherIgnoringCase("CGS") { return "中国巨幕" }
     if eitherIgnoringCase("MX4D") { return "MX4D" }
@@ -50,12 +50,12 @@ public func formatCategory(format: String, special: String?) -> String {
     return "其他"
 }
 
-/// 各制式的品牌色（0xRRGGBB），与网页版 BRAND_COLORS 一致
+/// 各制式的品牌色（0xRRGGBB）；IMAX 统一为「IMAX + 类型」语序
 public let formatBrandColors: [String: UInt32] = [
-    "IMAX（氙灯）": 0x2F80ED,
-    "激光 IMAX": 0x56CCF2,
-    "IMAX（胶片）": 0xF59E0B,
-    "IMAX（球幕）": 0x06B6D4,
+    "IMAX 氙灯": 0x2F80ED,
+    "IMAX 激光": 0x56CCF2,
+    "IMAX 胶片": 0xF59E0B,
+    "IMAX 球幕": 0x06B6D4,
     "杜比视界": 0x8B5CF6,
     "CINITY": 0xDC2626,
     "中国巨幕": 0xEA580C,

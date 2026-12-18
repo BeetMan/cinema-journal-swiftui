@@ -222,6 +222,8 @@ struct FormatTags: View {
     var brief = false
     /// 放不下时标签可以截断，不撑宽
     var compressible = false
+    /// 票根列表用：激光 / 氙灯 IMAX 统一收成深蓝 [IMAX]，不在列表卡片里堆型号文字；详情页保持精确型号
+    var compactIMAX = false
 
     private enum Item: Hashable {
         case film(FormatBrand?, String, UInt32)
@@ -235,31 +237,73 @@ struct FormatTags: View {
         return brand == .dolbyCinema || brand == .dolbyVisionAtmos || brand == .dolbyVision
     }
 
-    private var activeDolbyHall: SpecialHall? {
-        guard parts.contains(.film), parts.contains(.hall),
-              isDolbyCinemaSeries(record.formatTag.brand),
-              let hall = record.hallTag, isDolbyCinemaSeries(hall.brand) else {
+    /// 摘要卡片（同时展示制式与特效厅）下，若拷贝与影厅属于同一品牌族（或无品牌的同名科教厅如球幕），
+    /// 合并为单个影厅主标 + 独立 2D/3D 徽章，避免 [IMAX] [2D] [IMAX GT 激光]、[CINITY] [2D] [CINITY LED]、[4DX] [3D] [4DX] 等重复 Logo
+    private var activeMergedHall: SpecialHall? {
+        guard parts.contains(.film), parts.contains(.hall), let hall = record.hallTag else {
             return nil
         }
-        return hall
+        let film = record.formatTag
+        if let fb = film.brand, let hb = hall.brand {
+            if fb == hb { return hall }
+            if isDolbyCinemaSeries(fb), isDolbyCinemaSeries(hb) { return hall }
+            return nil
+        }
+        if film.brand == nil, hall.brand == nil,
+           let extra = film.extra, !extra.isEmpty,
+           let variant = hall.variant, !variant.isEmpty,
+           variant.range(of: extra, options: .caseInsensitive) != nil {
+            return hall
+        }
+        return nil
+    }
+
+    private func soundsAfterHall(_ hallBrand: FormatBrand?, in film: FilmFormat) -> [FormatBrand] {
+        guard let hallBrand else { return film.sound }
+        if hallBrand == .dolbyCinema || hallBrand == .dolbyVisionAtmos {
+            return film.sound.filter { $0 != .dolbyAtmos }
+        }
+        return film.sound.filter { $0 != hallBrand }
+    }
+
+    private func hasLED(_ text: String?) -> Bool {
+        text?.range(of: "LED", options: .caseInsensitive) != nil
+    }
+
+    private func hallDisplay(for hall: SpecialHall) -> (caption: String, color: UInt32) {
+        if compactIMAX, hall.brand == .imax, !isSpecialIMAXVariant(hall.variant) {
+            return ("", formatBrandColor("IMAX 氙灯"))
+        }
+        // CINITY + LED 会切换成单个官方 CINITY LED 组合标，不会多占文字宽度，brief 模式下也必须保留 "LED"
+        if brief && hall.brand != nil {
+            let keepLED = hall.brand == .cinity && hasLED(hall.caption)
+            return (keepLED ? "LED" : "", hall.colorHex)
+        }
+        return (hall.caption, hall.colorHex)
+    }
+
+    private func isSpecialIMAXVariant(_ text: String?) -> Bool {
+        guard let text else { return false }
+        return ["胶片", "film", "70mm", "15/70", "球幕", "dome", "omnimax"]
+            .contains { text.range(of: $0, options: .caseInsensitive) != nil }
     }
 
     private var items: [Item] {
         let film = record.formatTag
         var items: [Item] = []
 
-        // 杜比影院系列且制式至少为杜比视界时，用影厅 Logo 替代制式 Logo，并把 2D/3D 拆成独立徽章
-        if let hall = activeDolbyHall, let hallBrand = hall.brand {
-            let hallCaption = brief ? "" : hall.caption
-            items.append(.hall(hallBrand, hallCaption, hall.colorHex))
+        if let hall = activeMergedHall {
+            var display = hallDisplay(for: hall)
+            // 若厅标只写了 CINITY 但拷贝是 CINITY LED，仍保留 LED 触发官方 CINITY LED 组合标
+            if hall.brand == .cinity, !hasLED(display.caption), hasLED(film.extra) {
+                display.caption = display.caption.isEmpty ? "LED" : "\(display.caption) · LED"
+            }
+            items.append(.hall(hall.brand, display.caption, display.color))
             if let dim = film.dimension {
                 items.append(.dimension(dim))
             }
             if parts.contains(.sound) {
-                let extraSounds = hallBrand == .dolbyVision
-                    ? film.sound
-                    : film.sound.filter { $0 != .dolbyAtmos }
-                items += extraSounds.map(Item.sound)
+                items += soundsAfterHall(hall.brand, in: film).map(Item.sound)
             }
             return single ? Array(items.prefix(1)) : items
         }
@@ -268,9 +312,17 @@ struct FormatTags: View {
             switch part {
             case .film where film.brand != nil || !film.caption.isEmpty:
                 if let brand = film.brand {
-                    // 有品牌 Logo 时把 2D/3D 拆成独立卡片，避免 Logo 与字号互相妥协
-                    let extra = brief ? "" : (film.extra ?? "")
-                    items.append(.film(brand, extra, film.colorHex))
+                    // 有品牌 Logo 时把 2D/3D 拆成独立卡片，避免 Logo 与字号互相妥协；CINITY LED 始终保留 LED 以切组合标
+                    let extra: String
+                    if brief {
+                        extra = (brand == .cinity && hasLED(film.extra)) ? "LED" : ""
+                    } else {
+                        extra = film.extra ?? ""
+                    }
+                    let color = (compactIMAX && brand == .imax && !isSpecialIMAXVariant(film.extra))
+                        ? formatBrandColor("IMAX 氙灯")
+                        : film.colorHex
+                    items.append(.film(brand, extra, color))
                     if let dim = film.dimension {
                         items.append(.dimension(dim))
                     }
@@ -285,8 +337,8 @@ struct FormatTags: View {
                 items += film.sound.filter { $0 != skipHallSound }.map(Item.sound)
             case .hall:
                 if let hall = record.hallTag {
-                    let caption = brief && hall.brand != nil ? "" : hall.caption
-                    items.append(.hall(hall.brand, caption, hall.colorHex))
+                    let display = hallDisplay(for: hall)
+                    items.append(.hall(hall.brand, display.caption, display.color))
                 }
             default:
                 break
@@ -298,14 +350,12 @@ struct FormatTags: View {
     /// 读屏念的只含 parts 里的部分（票根上影厅、制式两栏各念各的）；省掉没画的也照念
     private var spokenText: String {
         let film = record.formatTag
-        if let hall = activeDolbyHall {
+        if let hall = activeMergedHall {
             var spoken = ["特效厅 " + hall.spokenText]
             let dimAndExtra = [film.dimension, film.extra].compactMap { $0 }.joined(separator: " ")
             if !dimAndExtra.isEmpty { spoken.append("制式 " + dimAndExtra) }
             if parts.contains(.sound) {
-                let extraSounds = hall.brand == .dolbyVision
-                    ? film.sound
-                    : film.sound.filter { $0 != .dolbyAtmos }
+                let extraSounds = soundsAfterHall(hall.brand, in: film)
                 if !extraSounds.isEmpty {
                     spoken.append(extraSounds.map(\.spokenName).joined(separator: " "))
                 }

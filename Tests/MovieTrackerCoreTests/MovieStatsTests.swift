@@ -98,8 +98,8 @@ import Testing
         #expect(stats.formats[0].category == "杜比视界")
         #expect(stats.formats[0].count == 2)
         #expect(stats.formats[0].share == 0.5)
-        #expect(stats.formats.contains { $0.category == "激光 IMAX" && $0.count == 1 })
-        #expect(stats.formats.contains { $0.category == "IMAX（氙灯）" && $0.count == 1 })
+        #expect(stats.formats.contains { $0.category == "IMAX 激光" && $0.count == 1 })
+        #expect(stats.formats.contains { $0.category == "IMAX 氙灯" && $0.count == 1 })
         let totalShare = stats.formats.reduce(0.0) { $0 + $1.share }
         #expect(abs(totalShare - 1.0) < 0.0001)
     }

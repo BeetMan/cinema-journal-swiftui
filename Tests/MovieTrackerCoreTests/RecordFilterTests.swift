@@ -16,7 +16,7 @@ import Testing
         let byRegion = RecordFilter(region: "北京").apply(to: sample)
         #expect(byRegion.map(\.id) == ["1", "2"])
 
-        let byFormat = RecordFilter(formatCategory: "激光 IMAX").apply(to: sample)
+        let byFormat = RecordFilter(formatCategory: "IMAX 激光").apply(to: sample)
         #expect(byFormat.map(\.id) == ["3", "1"])
 
         let byDolby = RecordFilter(formatCategory: "杜比视界").apply(to: sample)
@@ -30,7 +30,7 @@ import Testing
     }
 
     @Test func combinesMultiTokenQueryWithStructuredFiltersAndSorting() {
-        let combined = RecordFilter(query: "北京 2024", formatCategory: "激光 IMAX")
+        let combined = RecordFilter(query: "北京 2024", formatCategory: "IMAX 激光")
         #expect(combined.apply(to: sample).map(\.id) == ["1"])
 
         let priceDesc = RecordFilter(sort: .priceDesc).apply(to: sample)

@@ -89,19 +89,58 @@ extension MovieRecord {
     /// 制式品牌色；浅色模式下压暗，米白底上才看得清
     var brandColor: Color { brandTint(formatBrandColor(category)) }
 
-    /// 海报墙上的短制式名
+    /// 海报墙上的短制式名：杜比系列写具体名称，普通拷贝不冒用杜比影院标
     var shortFormat: String {
+        let film = filmFormat(format)
+        let hall = specialHall(special)
+        let isDolbySeries: (FormatBrand?) -> Bool = {
+            $0 == .dolbyCinema || $0 == .dolbyVisionAtmos || $0 == .dolbyVision
+        }
         switch category {
-        case "IMAX（氙灯）": "IMAX"
-        case "激光 IMAX": "激光 IMAX"
-        case "杜比视界": "杜比"
-        case "中国巨幕": "巨幕"
-        case "LUXE 巨幕": "LUXE"
-        case "Onyx LED": "Onyx"
-        case "普通 2D": "2D"
-        case "普通 3D": "3D"
-        case "其他": ""
-        default: category
+        case "CINITY":
+            let hasLED = [film.extra, hall?.variant].compactMap { $0 }.contains {
+                $0.range(of: "LED", options: .caseInsensitive) != nil
+            }
+            return hasLED ? "CINITY LED" : "CINITY"
+        case "杜比视界":
+            if isDolbySeries(film.brand), let hb = hall?.brand, isDolbySeries(hb) {
+                return Self.dolbyShortName(hb)
+            }
+            if let fb = film.brand, isDolbySeries(fb) {
+                return Self.dolbyShortName(fb)
+            }
+            // 普通 2D/3D 拷贝放杜比厅时，只显示普通制式（若有全景声则显示杜比全景声）
+            if film.sound.contains(.dolbyAtmos) { return "杜比全景声" }
+            if let dim = film.dimension { return dim }
+            return hall?.brand.map(Self.dolbyShortName) ?? "杜比视界"
+        case "中国巨幕":
+            return "巨幕"
+        case "LUXE 巨幕":
+            return "LUXE"
+        case "Onyx LED":
+            return "Onyx"
+        case "普通 2D", "普通 3D":
+            if hall?.brand == .dolbyAtmos || film.sound.contains(.dolbyAtmos) {
+                return "杜比全景声"
+            }
+            return category == "普通 3D" ? "3D" : "2D"
+        case "其他":
+            if hall?.brand == .dolbyAtmos || film.sound.contains(.dolbyAtmos) {
+                return "杜比全景声"
+            }
+            return ""
+        default:
+            return category
+        }
+    }
+
+    private static func dolbyShortName(_ brand: FormatBrand) -> String {
+        switch brand {
+        case .dolbyCinema: "杜比影院"
+        case .dolbyVisionAtmos: "杜比视界+全景声"
+        case .dolbyVision: "杜比视界"
+        case .dolbyAtmos: "杜比全景声"
+        default: brand.spokenName
         }
     }
 

@@ -139,7 +139,7 @@ struct TicketCard: View {
                     .lineLimit(1)
                     .padding(.top, 3)
             }
-            // 放不下时先省声音格式、特效厅的型号，再只留第一个标签（杜比影院系列会优先展示影厅 Logo + 2D/3D，其余为制式）。
+            // 放不下时先省声音格式、特效厅的型号，再只留第一个标签（同品牌厅如杜比影院、IMAX、CINITY 会合并为影厅 Logo + 2D/3D）。
             // 最后截断，不把卡片撑宽
             ViewThatFits(in: .horizontal) {
                 tagRow()
@@ -166,7 +166,7 @@ struct TicketCard: View {
     ) -> some View {
         HStack(spacing: 6) {
             FormatTags(record: record, look: .tinted, fontSize: 11, parts: parts,
-                       single: single, brief: brief, compressible: compressible)
+                       single: single, brief: brief, compressible: compressible, compactIMAX: true)
             Spacer(minLength: 4)
             if record.price != nil {
                 Text(verbatim: formatPrice(record.price, currency: record.currency))

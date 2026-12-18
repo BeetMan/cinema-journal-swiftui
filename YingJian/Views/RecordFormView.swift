@@ -183,7 +183,8 @@ struct RecordFormView: View {
 
                     Section {
                         row("特效厅", text: $special, prompt: "普通厅留空", field: .special, next: .format,
-                            suggestions: [Self.ordinaryHall] + specialHallOptions, showsSelection: true)
+                            suggestions: [Self.ordinaryHall] + specialHallOptions, showsSelection: true,
+                            displayOption: Self.specialOptionLabel)
                         row("制式", text: $format, prompt: "选择或手动输入", field: .format, next: .price,
                             suggestions: formatOptions, showsSelection: true)
                     } header: {
@@ -375,7 +376,8 @@ struct RecordFormView: View {
         field: Field,
         next: Field,
         suggestions: [String] = [],
-        showsSelection: Bool = false
+        showsSelection: Bool = false,
+        displayOption: @escaping (String) -> String = { $0 }
     ) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 14) {
@@ -388,12 +390,23 @@ struct RecordFormView: View {
             if !suggestions.isEmpty {
                 ChipRow(
                     options: suggestions,
-                    selected: showsSelection ? selection(for: field, text: text.wrappedValue) : nil
+                    selected: showsSelection ? selection(for: field, text: text.wrappedValue) : nil,
+                    display: displayOption
                 ) { picked in
                     text.wrappedValue = picked == Self.ordinaryHall ? "" : picked
                 }
-                .padding(.leading, 50)
+                .padding(.leading, 68)
             }
+        }
+    }
+
+    private static func specialOptionLabel(_ value: String) -> String {
+        switch value {
+        case "IMAX Xenon": "IMAX 氙灯"
+        case "IMAX COLA": "IMAX 商业激光"
+        case "IMAX XT": "IMAX XT 激光"
+        case "IMAX GT": "IMAX GT 激光"
+        default: value
         }
     }
 
@@ -803,13 +816,14 @@ private struct ChipRow: View {
     let options: [String]
     /// 制式这类固定选项会高亮当前值；联想类为 nil
     let selected: String?
+    var display: (String) -> String = { $0 }
     let pick: (String) -> Void
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
                 ForEach(options, id: \.self) { option in
-                    Button(option) { pick(option) }
+                    Button(display(option)) { pick(option) }
                         .buttonStyle(ChipStyle(isSelected: option == selected))
                 }
             }

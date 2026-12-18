@@ -2,10 +2,10 @@ import Testing
 @testable import MovieTrackerCore
 
 @Test func formatCategoryMatchesWeb() {
-    #expect(formatCategory(format: "IMAX 2D", special: "IMAX GT") == "激光 IMAX")
-    #expect(formatCategory(format: "IMAX 70mm 胶片", special: "IMAX GT 胶片") == "IMAX（胶片）")
-    #expect(formatCategory(format: "IMAX 2D", special: "IMAX 球幕") == "IMAX（球幕）")
-    #expect(formatCategory(format: "IMAX 2D", special: nil) == "IMAX（氙灯）")
+    #expect(formatCategory(format: "IMAX 2D", special: "IMAX GT") == "IMAX 激光")
+    #expect(formatCategory(format: "IMAX 70mm 胶片", special: "IMAX GT 胶片") == "IMAX 胶片")
+    #expect(formatCategory(format: "IMAX 2D", special: "IMAX 球幕") == "IMAX 球幕")
+    #expect(formatCategory(format: "IMAX 2D", special: nil) == "IMAX 氙灯")
     #expect(formatCategory(format: "2D", special: "杜比影院") == "杜比视界")
     #expect(formatCategory(format: "CINITY LED 2D", special: "CINITY LED") == "CINITY")
     #expect(formatCategory(format: "中国巨幕 CGS 2D", special: nil) == "中国巨幕")
