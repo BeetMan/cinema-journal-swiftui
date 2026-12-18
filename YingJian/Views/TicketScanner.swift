@@ -4,11 +4,20 @@ import UniformTypeIdentifiers
 import VisionKit
 import MovieTrackerCore
 
-/// 新增表单顶部的「从取票截图自动填写」：从相册选、扫描纸质票或粘贴一张票，
-/// 先在本机认一遍，填了 AI 的 Key 再交给 AI，认出的各栏填进表单。与网页版录入对话框的截图识别区对应
+/// 打开新增表单时直接触发的识票入口（首页长按底部 FAB 快捷触发）
+enum InitialScanAction: Hashable {
+    case photoLibrary
+    case documentScan
+}
+
+/// 新增表单顶部的「识票自动填写」：从相册选、扫描纸质票或粘贴一张票，
+/// 按当前模式使用本机（Apple 智能 / 规则）或云端视觉模型提取并填进表单。
 struct TicketScanner: View {
     /// 选好的图，表单拿去对照
     @Binding var image: UIImage?
+    var initialAction: InitialScanAction? = nil
+    /// 从识别设置页回来时递增，触发刷新引擎标签
+    var settingsRevision: Int = 0
     /// 把认出的内容填进表单，返回填了哪些栏
     let fill: (TicketScan) -> [String]
     let showImage: () -> Void
@@ -17,8 +26,11 @@ struct TicketScanner: View {
     @Environment(MovieStore.self) private var store
     @State private var phase: Phase = .idle
     @State private var photo: PhotosPickerItem?
+    @State private var showPhotoPicker = false
     @State private var showCamera = false
     @State private var showDocumentCamera = false
+    @State private var handledInitialAction = false
+    @State private var engineBadge = VisionSettings.activeEngineBadge
     @State private var task: Task<Void, Never>?
 
     private enum Phase: Equatable {
@@ -35,9 +47,28 @@ struct TicketScanner: View {
             HStack(alignment: .center, spacing: 14) {
                 thumbnail
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(headline)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Palette.ink)
+                    HStack(spacing: 6) {
+                        Text(headline)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(Palette.ink)
+                        if !isReading {
+                            Button(action: openSettings) {
+                                HStack(spacing: 3) {
+                                    Image(systemName: VisionSettings.mode == .cloud ? "cloud" : "sparkles")
+                                        .font(.system(size: 9, weight: .semibold))
+                                    Text(engineBadge)
+                                        .lineLimit(1)
+                                }
+                                .font(.system(size: 10.5, weight: .medium))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2.5)
+                                .foregroundStyle(Palette.accent)
+                                .background(Palette.accent.opacity(0.12), in: Capsule())
+                            }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("识别引擎：\(engineBadge)，点击修改")
+                        }
+                    }
                     Text(detail)
                         .font(.system(size: 12))
                         .foregroundStyle(detailColor)
@@ -53,7 +84,7 @@ struct TicketScanner: View {
             if !isReading {
                 // 一行里有好几个按钮：要用 borderless / bordered，否则点哪儿都算点整行
                 HStack(spacing: 8) {
-                    PhotosPicker(selection: $photo, matching: .images) {
+                    Button { showPhotoPicker = true } label: {
                         Label("相册", systemImage: "photo.on.rectangle")
                     }
                     .buttonStyle(.bordered)
@@ -75,7 +106,15 @@ struct TicketScanner: View {
                     .labelStyle(.titleAndIcon)
                     .buttonBorderShape(.capsule)
                     Spacer(minLength: 0)
-                    if showsSettingsButton {
+                    if let image {
+                        Button {
+                            read(image)
+                        } label: {
+                            Label("重识", systemImage: "arrow.clockwise")
+                        }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("使用当前引擎重新识别")
+                    } else if showsSettingsButton {
                         Button("去设置", action: openSettings)
                             .buttonStyle(.borderless)
                     }
@@ -86,6 +125,27 @@ struct TicketScanner: View {
         }
         .padding(.vertical, 4)
         .animation(.easeOut(duration: 0.2), value: phase)
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photo, matching: .images)
+        .onAppear {
+            engineBadge = VisionSettings.activeEngineBadge
+            guard !handledInitialAction, let initialAction else { return }
+            handledInitialAction = true
+            switch initialAction {
+            case .photoLibrary:
+                showPhotoPicker = true
+            case .documentScan:
+                if VNDocumentCameraViewController.isSupported {
+                    showDocumentCamera = true
+                } else if cameraAvailable {
+                    showCamera = true
+                } else {
+                    showPhotoPicker = true
+                }
+            }
+        }
+        .onChange(of: settingsRevision) { _, _ in
+            engineBadge = VisionSettings.activeEngineBadge
+        }
         .onChange(of: photo) { _, item in
             guard let item else { return }
             photo = nil
@@ -160,10 +220,17 @@ struct TicketScanner: View {
 
     private var headline: String {
         switch phase {
-        case .idle: "从取票截图自动填写"
+        case .idle: "识票自动填写"
         case .reading: "正在识别…"
         case .done(let filled, let source):
-            if filled.isEmpty { "没认出来" } else if case .ai = source { "识别完成" } else { "本机识别完成" }
+            if filled.isEmpty {
+                "没认出来"
+            } else {
+                switch source {
+                case .cloud: "AI 识别完成"
+                case .local(let engine, _): "\(engine.label)识别完成"
+                }
+            }
         case .failed(_, let needsSettings): needsSettings ? "还不能识别" : "没认出来"
         }
     }
@@ -172,22 +239,25 @@ struct TicketScanner: View {
         switch phase {
         case .idle:
             if VNDocumentCameraViewController.isSupported || cameraAvailable {
-                return "选淘票票、猫眼的取票截图，或者扫描纸质票"
+                return "选淘票票、猫眼取票截图，或扫描纸质电影票"
             }
-            return "选淘票票、猫眼的取票截图，或者粘贴一张"
+            return "选淘票票、猫眼取票截图，或粘贴一张"
         case .reading(let stage):
             return stage
         case .done(let filled, let source):
             if filled.isEmpty {
-                if case .local(.noKey) = source { return "换一张更清楚的试试；填上 AI 的 Key 能认得更准" }
-                return "没认出能填的内容，换一张更清楚的试试"
+                return "没认出能填的内容，换一张更清晰的试试，或点右上角标签切换识别引擎"
             }
             let list = "已填 \(filled.joined(separator: "、"))"
             switch source {
-            case .ai: return "\(list)，请核对后保存"
-            case .local(.noKey): return "\(list)，请核对；填上 AI 的 Key 能认得更准"
-            case .local(.localOnly): return "\(list)，请核对后保存"
-            case .local(.aiFailed(let message, _)): return "AI 没认成（\(message)），先用本机认出的：\(list)"
+            case .cloud(_, let model):
+                return "\(list)（\(model)），请核对后保存"
+            case .local(_, nil):
+                return "\(list)，请核对后保存"
+            case .local(_, .notConfigured(let reason)):
+                return "\(reason)，已用本机识别：\(list)"
+            case .local(_, .cloudFailed(let message, _)):
+                return "云端失败（\(message)），已降级本机识别：\(list)"
             }
         case .failed(let message, _):
             return message
@@ -197,14 +267,14 @@ struct TicketScanner: View {
     private var detailColor: Color {
         switch phase {
         case .failed: .red
-        case .done(_, .local(.aiFailed)): .orange
+        case .done(_, .local(_, .some)): .orange
         default: Palette.muted
         }
     }
 
     private var showsSettingsButton: Bool {
         switch phase {
-        case .failed(_, true), .done(_, .local(.noKey)), .done(_, .local(.aiFailed(_, true))): true
+        case .failed(_, true), .done(_, .local(_, .notConfigured)), .done(_, .local(_, .cloudFailed(_, true))): true
         default: false
         }
     }

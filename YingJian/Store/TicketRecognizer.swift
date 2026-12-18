@@ -4,17 +4,27 @@ import MovieTrackerCore
 /// 一次识别的结果
 struct TicketScan {
     enum Source: Equatable {
-        /// 本机认了一遍，再交给 AI
-        case ai(provider: String)
-        /// 只用了本机识别
-        case local(LocalReason)
+        /// 云端视觉模型直接看图（辅以本机 OCR 文字）
+        case cloud(provider: String, model: String)
+        /// 本机识别（Apple 智能本机模型或离线规则）
+        case local(LocalEngine, fallbackReason: FallbackReason? = nil)
     }
 
-    enum LocalReason: Equatable {
-        case noKey
-        case localOnly
-        /// AI 没认成，退回本机认出的
-        case aiFailed(message: String, needsSettings: Bool)
+    enum LocalEngine: Equatable {
+        case appleIntelligence
+        case rules
+
+        var label: String {
+            switch self {
+            case .appleIntelligence: "Apple 智能"
+            case .rules: "本机规则"
+            }
+        }
+    }
+
+    enum FallbackReason: Equatable {
+        case notConfigured(String)
+        case cloudFailed(message: String, needsSettings: Bool)
     }
 
     var draft: TicketDraft
@@ -28,8 +38,10 @@ struct TicketScanError: LocalizedError {
     var errorDescription: String? { message }
 }
 
-/// 识别一张票：先用系统自带的文字识别在本机认一遍、按规则填；
-/// 填了 Key 又没设置只在本机时，把截图（二维码、条形码先涂掉）和认出的字一起交给 AI，AI 漏掉的栏用本机的补上
+/// 识别一张票：
+/// - 本机模式：Vision OCR → Apple 智能本机大模型（iOS 26+）结构化提取，不可用或失败时回退离线规则。
+/// - 云端模式：自动涂掉二维码/条形码后把截图与 OCR 辅助文字发给视觉模型；不拿本机正则污染 AI 明确留空的字段，
+///   仅在云端未配置或请求失败时降级本机识别并明确提示原因。
 enum TicketRecognizer {
     static func recognize(
         _ image: UIImage,
@@ -39,44 +51,122 @@ enum TicketRecognizer {
         guard let upright = image.uprightCGImage(maxSide: 3000) else {
             throw TicketScanError(message: "这张图片读不出来，换一张试试")
         }
-        // 本机识别出错不要紧，还有 AI
+
+        await progress("正在读取票面文字…")
         let lines = (try? await TicketOCR.recognize(upright)) ?? []
         let text = TicketOCR.fullText(lines)
-        let local = TicketText.parse(text, lines: lines, knownRegions: knownRegions)
         try Task.checkCancellation()
 
-        let reader = VisionSettings.reader()
-        guard reader.hasKey else { return TicketScan(draft: local, source: .local(.noKey)) }
-        guard !VisionSettings.localOnly else { return TicketScan(draft: local, source: .local(.localOnly)) }
-
-        await progress("\(reader.provider.name) 在看这张票，通常要十几秒")
-        func fallBack(_ message: String, needsSettings: Bool = false) throws -> TicketScan {
-            guard local.hasContent else { throw TicketScanError(message: message, needsSettings: needsSettings) }
-            return TicketScan(draft: local, source: .local(.aiFailed(message: message, needsSettings: needsSettings)))
+        // 1. 本机识别模式：完全离线，不联网
+        if VisionSettings.mode == .local {
+            return await recognizeLocally(
+                text: text,
+                lines: lines,
+                knownRegions: knownRegions,
+                fallbackReason: nil,
+                progress: progress
+            )
         }
-        // 取票二维码拿去就能取票：涂不掉就不上传
+
+        // 2. 云端 AI 模式：校验配置是否完整
+        let reader = VisionSettings.reader()
+        if !reader.isConfigured {
+            let reason: String
+            if reader.baseURL == nil {
+                reason = "还没填自定义接口地址"
+            } else if !reader.hasKey {
+                reason = "还没填 \(reader.provider.shortName) 的 API Key"
+            } else {
+                reason = "还没填模型名称"
+            }
+            return await recognizeLocally(
+                text: text,
+                lines: lines,
+                knownRegions: knownRegions,
+                fallbackReason: .notConfigured(reason),
+                progress: progress
+            )
+        }
+
+        await progress("正在使用 \(reader.modelName) 识别…")
+
+        // 取票二维码拿去就能取票：涂掉后再上传
         guard let masked = try? await Task.detached(priority: .userInitiated, operation: {
             try TicketOCR.maskingBarcodes(upright)
         }).value, let jpeg = UIImage(cgImage: masked).jpegForRecognition() else {
-            return try fallBack("没能先涂掉二维码，这次没有上传")
+            return try await fallbackOrThrow(
+                message: "图片预处理失败，未能上传",
+                needsSettings: false,
+                text: text, lines: lines, knownRegions: knownRegions, progress: progress
+            )
         }
+
         do {
             var draft = try await reader.read(jpeg: jpeg, ocrText: text.isEmpty ? nil : text)
-            draft.fillGaps(from: local)
-            return TicketScan(draft: draft, source: .ai(provider: reader.provider.name))
+            // 仅当 AI 漏掉最基础的片名/日期/影院时才用本机兜底，不污染 AI 明确留空的票价、特效厅、备注
+            if draft.title.isEmpty || draft.date.isEmpty || draft.cinema.isEmpty {
+                let local = TicketText.parse(text, lines: lines, knownRegions: knownRegions)
+                draft.fillMissingCoreFields(from: local)
+            }
+            return TicketScan(draft: draft, source: .cloud(provider: reader.provider.shortName, model: reader.modelName))
         } catch let error as TicketReaderError {
             try Task.checkCancellation()
-            switch error {
-            case .missingKey, .invalidKey, .modelNotFound:
-                return try fallBack(error.localizedDescription, needsSettings: true)
-            default:
-                return try fallBack(error.localizedDescription)
+            let needsSettings: Bool = switch error {
+            case .missingKey, .missingBaseURL, .missingModel, .invalidKey, .modelNotFound: true
+            default: false
             }
+            return try await fallbackOrThrow(
+                message: error.localizedDescription,
+                needsSettings: needsSettings,
+                text: text, lines: lines, knownRegions: knownRegions, progress: progress
+            )
         } catch {
             try Task.checkCancellation()
             if (error as? URLError)?.code == .cancelled { throw CancellationError() }
-            return try fallBack(KeyChecker.describe(error, service: reader.provider.name))
+            return try await fallbackOrThrow(
+                message: KeyChecker.describe(error, service: reader.provider.shortName),
+                needsSettings: false,
+                text: text, lines: lines, knownRegions: knownRegions, progress: progress
+            )
         }
+    }
+
+    private static func recognizeLocally(
+        text: String,
+        lines: [OCRLine],
+        knownRegions: [String],
+        fallbackReason: TicketScan.FallbackReason?,
+        progress: @MainActor (String) -> Void
+    ) async -> TicketScan {
+        if OnDeviceTicketLLM.isAvailable, !text.isEmpty {
+            await progress("本机 Apple 智能正在整理票面…")
+            if let smart = await OnDeviceTicketLLM.parse(ocrText: text, knownRegions: knownRegions) {
+                return TicketScan(draft: smart, source: .local(.appleIntelligence, fallbackReason: fallbackReason))
+            }
+        }
+        let rules = TicketText.parse(text, lines: lines, knownRegions: knownRegions)
+        return TicketScan(draft: rules, source: .local(.rules, fallbackReason: fallbackReason))
+    }
+
+    private static func fallbackOrThrow(
+        message: String,
+        needsSettings: Bool,
+        text: String,
+        lines: [OCRLine],
+        knownRegions: [String],
+        progress: @MainActor (String) -> Void
+    ) async throws -> TicketScan {
+        let local = await recognizeLocally(
+            text: text,
+            lines: lines,
+            knownRegions: knownRegions,
+            fallbackReason: .cloudFailed(message: message, needsSettings: needsSettings),
+            progress: progress
+        )
+        guard local.draft.hasContent else {
+            throw TicketScanError(message: message, needsSettings: needsSettings)
+        }
+        return local
     }
 }
 
@@ -99,7 +189,7 @@ extension UIImage {
         }.cgImage
     }
 
-    /// 识别用的 JPEG：最长边不超过 1600 像素，质量 0.92（与网页版一致）
+    /// 识别用的 JPEG：最长边不超过 1600 像素，质量 0.92
     func jpegForRecognition(maxSide: CGFloat = 1600) -> Data? {
         guard let upright = uprightCGImage(maxSide: maxSide) else { return nil }
         return UIImage(cgImage: upright).jpegData(compressionQuality: 0.92)

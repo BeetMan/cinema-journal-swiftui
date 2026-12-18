@@ -8,8 +8,8 @@ struct SettingsView: View {
     @Environment(MovieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
-    @AppStorage(VisionSettings.providerKey) private var visionProviderID = VisionProvider.moonshot.id
-    @AppStorage(VisionSettings.localOnlyKey) private var visionLocalOnly = false
+    @AppStorage(VisionSettings.modeKey) private var visionModeRaw = ""
+    @AppStorage(VisionSettings.providerKey) private var visionProviderID = VisionProvider.deepseek.id
 
     @State private var path: [Route]
     @State private var tmdbKey = ""
@@ -18,8 +18,8 @@ struct SettingsView: View {
     @State private var omdbKey = ""
     @State private var omdbKeyError: Error?
     @State private var omdbCheck: KeyCheck = .idle
-    /// 从识别设置页回来时刷新「已填 Key」
-    @State private var visionKeyFilled = false
+    /// 从识别设置页回来时刷新摘要
+    @State private var visionSummary = VisionSettings.settingsSummary
 
     /// open：直接打开某一页（首页还没配同步时点同步按钮、识别时还没填 Key）
     init(open route: Route? = nil) {
@@ -81,25 +81,19 @@ struct SettingsView: View {
     private var visionSection: some View {
         Section {
             NavigationLink(value: Route.vision) {
-                LabeledContent("识别方式", value: visionStatus)
+                LabeledContent("识别方式", value: visionSummary)
             }
         } header: {
             Text("识别电影票")
         } footer: {
-            Text("新增记录时从取票截图自动填写。不填 Key 也能在本机识别；填一个视觉模型的 API Key 认得更准")
+            Text("新增记录时可从取票截图或纸质票自动填写。支持离线本机识别，也支持接入云端视觉模型。")
         }
         .listRowBackground(Palette.surface)
         .onAppear { refreshVisionStatus() }
     }
 
-    private var visionStatus: String {
-        let provider = VisionProvider.find(visionProviderID)
-        let short = provider.name.components(separatedBy: "（").first ?? provider.name
-        return visionKeyFilled && !visionLocalOnly ? "本机 + \(short)" : "只在本机"
-    }
-
     private func refreshVisionStatus() {
-        visionKeyFilled = !VisionSettings.apiKey(for: .find(visionProviderID)).isEmpty
+        visionSummary = VisionSettings.settingsSummary
     }
 
     // MARK: - 评分

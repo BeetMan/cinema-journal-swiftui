@@ -1,47 +1,138 @@
 import Foundation
 
-/// 识别电影票用的视觉模型服务商（OpenAI 兼容接口），与网页版 src/lib/vision.ts 的 PROVIDERS 一致
+/// 识别电影票用的视觉模型服务商（OpenAI 兼容接口）
 public struct VisionProvider: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
-    /// 不含 /chat/completions
+    /// 简短名称，用在扫描区状态徽章与设置摘要
+    public let shortName: String
+    /// 不含 /chat/completions；自定义服务商为占位地址
     public let baseURL: URL
-    /// 申请 Key 的控制台
+    /// 申请 Key 的控制台提示
     public let console: String
     public let defaultModel: String
-    /// 设置页的模型联想（要能看图）
+    /// 设置页推荐模型（支持视觉理解）
     public let models: [String]
+    /// 是否为自定义 OpenAI 兼容端点
+    public let isCustom: Bool
 
-    public static let moonshot = VisionProvider(
-        id: "moonshot",
-        name: "Moonshot（Kimi）",
-        baseURL: URL(string: "https://api.moonshot.cn/v1")!,
-        console: "platform.moonshot.cn",
-        defaultModel: "kimi-k2.7-code",
-        models: [
-            "kimi-k2.7-code",
-            "kimi-k3",
-            "moonshot-v1-128k-vision-preview",
-            "moonshot-v1-32k-vision-preview",
-            "moonshot-v1-8k-vision-preview",
-            "kimi-thinking-preview",
-        ]
-    )
+    public init(
+        id: String,
+        name: String,
+        shortName: String,
+        baseURL: URL,
+        console: String,
+        defaultModel: String,
+        models: [String],
+        isCustom: Bool = false
+    ) {
+        self.id = id
+        self.name = name
+        self.shortName = shortName
+        self.baseURL = baseURL
+        self.console = console
+        self.defaultModel = defaultModel
+        self.models = models
+        self.isCustom = isCustom
+    }
 
     public static let deepseek = VisionProvider(
         id: "deepseek",
         name: "DeepSeek",
+        shortName: "DeepSeek",
         baseURL: URL(string: "https://api.deepseek.com/v1")!,
         console: "platform.deepseek.com",
-        defaultModel: "deepseek-v4-flash-vision-exp",
-        models: ["deepseek-v4-flash-vision-exp"]
+        defaultModel: "deepseek-flash",
+        models: ["deepseek-flash"]
     )
 
-    public static let all = [moonshot, deepseek]
+    public static let moonshot = VisionProvider(
+        id: "moonshot",
+        name: "Moonshot（Kimi）",
+        shortName: "Kimi",
+        baseURL: URL(string: "https://api.moonshot.cn/v1")!,
+        console: "platform.moonshot.cn",
+        defaultModel: "kimi-k2.5",
+        models: [
+            "kimi-k2.5",
+            "kimi-k3",
+            "kimi-k3.1-pro",
+            "kimi-k3.1-pro-highspeed",
+        ]
+    )
 
-    /// 找不到时用第一个（与网页版 getProvider 一致）
+    public static let qwen = VisionProvider(
+        id: "qwen",
+        name: "通义千问（百炼）",
+        shortName: "通义千问",
+        baseURL: URL(string: "https://dashscope.aliyuncs.com/compatible-mode/v1")!,
+        console: "bailian.console.aliyun.com",
+        defaultModel: "qwen3.6-flash",
+        models: [
+            "qwen3.6-flash",
+            "qwen3.6-plus",
+            "qwen4-max",
+            "qwen-vl-max",
+        ]
+    )
+
+    public static let ark = VisionProvider(
+        id: "ark",
+        name: "火山方舟（豆包）",
+        shortName: "豆包",
+        baseURL: URL(string: "https://ark.cn-beijing.volces.com/api/v3")!,
+        console: "console.volcengine.com/ark",
+        defaultModel: "doubao-seed-1-6-vision-250815",
+        models: [
+            "doubao-seed-1-6-vision-250815",
+            "doubao-1-5-vision-pro-32k-250115",
+        ]
+    )
+
+    public static let gemini = VisionProvider(
+        id: "gemini",
+        name: "Google Gemini",
+        shortName: "Gemini",
+        baseURL: URL(string: "https://generativelanguage.googleapis.com/v1beta/openai")!,
+        console: "aistudio.google.com",
+        defaultModel: "gemini-2.5-flash",
+        models: [
+            "gemini-2.5-flash",
+            "gemini-2.5-flash-lite",
+            "gemini-2.5-pro",
+        ]
+    )
+
+    public static let openai = VisionProvider(
+        id: "openai",
+        name: "OpenAI",
+        shortName: "OpenAI",
+        baseURL: URL(string: "https://api.openai.com/v1")!,
+        console: "platform.openai.com",
+        defaultModel: "gpt-4.1-mini",
+        models: [
+            "gpt-4.1-mini",
+            "gpt-4.1",
+            "gpt-4o-mini",
+        ]
+    )
+
+    public static let custom = VisionProvider(
+        id: "custom",
+        name: "自定义（OpenAI 兼容）",
+        shortName: "自定义 AI",
+        baseURL: URL(string: "https://api.openai.com/v1")!,
+        console: "任意支持 /chat/completions 的服务",
+        defaultModel: "",
+        models: [],
+        isCustom: true
+    )
+
+    public static let all = [deepseek, moonshot, qwen, ark, gemini, openai, custom]
+
+    /// 找不到时用第一个（DeepSeek）
     public static func find(_ id: String?) -> VisionProvider {
-        all.first { $0.id == id } ?? moonshot
+        all.first { $0.id == id } ?? deepseek
     }
 }
 
@@ -92,6 +183,19 @@ public struct TicketDraft: Equatable, Sendable {
         }
     }
 
+    /// 仅在 AI 漏掉最基础的「片名 / 日期 / 影院」时才用本机 OCR 兜底，
+    /// 不覆盖 AI 明确留空的票价、特效厅、备注等（例如通兑票无票价、普通厅无特效厅）
+    public mutating func fillMissingCoreFields(from local: TicketDraft) {
+        func take(_ path: WritableKeyPath<TicketDraft, String>, _ field: TicketField) {
+            guard self[keyPath: path].isEmpty, !local[keyPath: path].isEmpty else { return }
+            self[keyPath: path] = local[keyPath: path]
+            uncertain.insert(field)
+        }
+        take(\.title, .title)
+        take(\.date, .date)
+        take(\.cinema, .cinema)
+    }
+
     /// 填上了哪些栏，提示用（与网页版的提示一致）
     public var filledFields: [String] {
         var filled: [String] = []
@@ -109,6 +213,8 @@ public struct TicketDraft: Equatable, Sendable {
 
 public enum TicketReaderError: LocalizedError, Equatable {
     case missingKey
+    case missingBaseURL
+    case missingModel
     case invalidKey(provider: String)
     case modelNotFound(model: String, suggestion: String)
     case http(status: Int, message: String)
@@ -118,9 +224,13 @@ public enum TicketReaderError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .missingKey: "还没填 AI 识别的 API Key"
+        case .missingBaseURL: "还没填自定义接口地址（Base URL）"
+        case .missingModel: "还没填要使用的模型名称"
         case .invalidKey(let provider): "\(provider) API Key 无效，请检查设置"
         case .modelNotFound(let model, let suggestion):
-            "模型「\(model)」不存在或当前 Key 无权限，请到设置中更换模型（如 \(suggestion)）"
+            suggestion.isEmpty
+                ? "模型「\(model)」不存在或当前 Key 无权限，请到设置中更换模型"
+                : "模型「\(model)」不存在或当前 Key 无权限，请到设置中更换模型（如 \(suggestion)）"
         case .http(let status, let message): "识别请求失败（\(status)）\(message)"
         case .noResult: "模型未返回有效结果，请换一张更清晰的截图"
         case .unparsable: "结果解析失败，请重试"
@@ -128,9 +238,10 @@ public enum TicketReaderError: LocalizedError, Equatable {
     }
 }
 
-/// 把取票截图发给视觉模型，认出片名、日期、影院等。请求和解析规则与网页版 extractFromImage 一致
+/// 把取票截图发给视觉模型，认出片名、日期、影院等
 public struct TicketReader: Sendable {
     public let provider: VisionProvider
+    public let baseURL: URL?
     let apiKey: String
     let model: String
     let session: URLSession
@@ -138,27 +249,61 @@ public struct TicketReader: Sendable {
     /// 实际用的模型：没填时是服务商的默认模型
     public var modelName: String { model }
     public var hasKey: Bool { !apiKey.isEmpty }
+    /// 配置是否完整可发起请求
+    public var isConfigured: Bool { !apiKey.isEmpty && baseURL != nil && !model.isEmpty }
 
-    public init(provider: VisionProvider, apiKey: String, model: String, session: URLSession = .shared) {
+    public init(
+        provider: VisionProvider,
+        baseURL: String? = nil,
+        apiKey: String,
+        model: String,
+        session: URLSession = .shared
+    ) {
         self.provider = provider
+        if provider.isCustom {
+            self.baseURL = baseURL.flatMap(Self.normalizeBaseURL)
+        } else if let custom = baseURL?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            self.baseURL = Self.normalizeBaseURL(custom)
+        } else {
+            self.baseURL = provider.baseURL
+        }
         self.apiKey = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         self.model = model.isEmpty ? provider.defaultModel : model
         self.session = session
     }
 
-    /// jpeg：压缩好的图片（网页版是最长边 1600、质量 0.92）。
+    /// 规范化自定义 Base URL：去掉末尾斜杠与误粘的 /chat/completions 或 /models 后缀
+    public static func normalizeBaseURL(_ raw: String) -> URL? {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !s.isEmpty else { return nil }
+        for suffix in ["/chat/completions", "/models"] {
+            if s.lowercased().hasSuffix(suffix) {
+                s = String(s.dropLast(suffix.count))
+            }
+        }
+        while s.hasSuffix("/") { s.removeLast() }
+        guard let url = URL(string: s),
+              let scheme = url.scheme?.lowercased(),
+              scheme == "https" || scheme == "http",
+              let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
+
+    /// jpeg：压缩好的图片（最长边 1600、质量 0.92）。
     /// ocrText：本机文字识别读出的字，一起发过去帮模型认截图里的小字；没有为 nil
     public func read(jpeg: Data, ocrText: String? = nil, today: Date = .now) async throws -> TicketDraft {
         guard !apiKey.isEmpty else { throw TicketReaderError.missingKey }
+        guard let baseURL else { throw TicketReaderError.missingBaseURL }
+        guard !model.isEmpty else { throw TicketReaderError.missingModel }
         let prompt = Self.prompt(today: today, ocrText: ocrText)
-        // 部分新模型（K2.7 Code / K3 / thinking 系）锁死 temperature=1，直接发 1；
+        // 部分推理/新代模型（K2.5 / K3 / thinking / o-series / GPT-5+）锁死 temperature=1，直接发 1；
         // 其余模型先带 0.1，服务端明确说 temperature 不支持时再用 1 重试
         let locked = Self.temperatureLocked(model)
-        var (data, status) = try await send(jpeg, prompt: prompt, temperature: locked ? 1 : 0.1)
+        var (data, status) = try await send(jpeg, baseURL: baseURL, prompt: prompt, temperature: locked ? 1 : 0.1)
         if status == 400, !locked {
             if Self.text(data).range(of: "temperature", options: .caseInsensitive) != nil {
-                (data, status) = try await send(jpeg, prompt: prompt, temperature: 1)
+                (data, status) = try await send(jpeg, baseURL: baseURL, prompt: prompt, temperature: 1)
             } else {
                 throw TicketReaderError.http(status: 400, message: Self.snippet(data))
             }
@@ -174,7 +319,8 @@ public struct TicketReader: Sendable {
     /// 检查 Key：列出这个 Key 能用的模型（不花额度）
     public func availableModels() async throws -> [String] {
         guard !apiKey.isEmpty else { throw TicketReaderError.missingKey }
-        var request = URLRequest(url: provider.baseURL.appendingPathComponent("models"))
+        guard let baseURL else { throw TicketReaderError.missingBaseURL }
+        var request = URLRequest(url: baseURL.appendingPathComponent("models"))
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
         request.timeoutInterval = 20
         let (data, response) = try await session.data(for: request)
@@ -188,9 +334,9 @@ public struct TicketReader: Sendable {
 
     // MARK: - 请求
 
-    private func send(_ jpeg: Data, prompt: String, temperature: Double) async throws -> (Data, Int) {
+    private func send(_ jpeg: Data, baseURL: URL, prompt: String, temperature: Double) async throws -> (Data, Int) {
         let request = try Self.chatRequest(
-            provider: provider, apiKey: apiKey, model: model,
+            baseURL: baseURL, apiKey: apiKey, model: model,
             jpeg: jpeg, prompt: prompt, temperature: temperature
         )
         let (data, response) = try await session.data(for: request)
@@ -199,6 +345,13 @@ public struct TicketReader: Sendable {
 
     static func chatRequest(
         provider: VisionProvider, apiKey: String, model: String,
+        jpeg: Data, prompt: String, temperature: Double
+    ) throws -> URLRequest {
+        try chatRequest(baseURL: provider.baseURL, apiKey: apiKey, model: model, jpeg: jpeg, prompt: prompt, temperature: temperature)
+    }
+
+    static func chatRequest(
+        baseURL: URL, apiKey: String, model: String,
         jpeg: Data, prompt: String, temperature: Double
     ) throws -> URLRequest {
         struct Body: Encodable {
@@ -222,7 +375,7 @@ public struct TicketReader: Sendable {
                 .init(type: "text", text: prompt),
             ]),
         ])
-        var request = URLRequest(url: provider.baseURL.appendingPathComponent("chat/completions"))
+        var request = URLRequest(url: baseURL.appendingPathComponent("chat/completions"))
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
@@ -233,7 +386,7 @@ public struct TicketReader: Sendable {
     }
 
     static func temperatureLocked(_ model: String) -> Bool {
-        model.range(of: #"thinking|k2\.\d|k3"#, options: [.regularExpression, .caseInsensitive]) != nil
+        model.range(of: #"thinking|reasoner|k2\.\d|k3|\bo[134](-|$)|gpt-[56]"#, options: [.regularExpression, .caseInsensitive]) != nil
     }
 
     /// 与网页版的 PROMPT 一致，另外：告诉模型今天的日期（票面只有月日时好推断年份），
@@ -330,7 +483,7 @@ public struct TicketReader: Sendable {
     }
 
     /// 票价：数字；也接受「45.9」「¥45」「120元」这样的字符串（网页版只认数字）
-    static func price(_ value: Any?) -> Double? {
+    public static func price(_ value: Any?) -> Double? {
         var number: Double?
         if let n = value as? NSNumber, CFGetTypeID(n) != CFBooleanGetTypeID() {
             number = n.doubleValue

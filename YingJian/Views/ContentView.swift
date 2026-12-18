@@ -1,4 +1,5 @@
 import SwiftUI
+import VisionKit
 
 /// 详情页左右滑动的范围
 enum DetailScope: Hashable {
@@ -20,6 +21,7 @@ struct DetailRoute: Hashable {
 
 /// 影院总览与整理相关页面的路由
 enum ToolRoute: Hashable {
+    case stats
     case cinemas
     case cinema(String)
     case cinemaMerge
@@ -28,7 +30,7 @@ enum ToolRoute: Hashable {
 
 /// 首页弹出的表单
 private enum HomeSheet: String, Identifiable {
-    case add, settings, syncSettings
+    case add, addPhoto, addScan, settings, syncSettings
     var id: String { rawValue }
 }
 
@@ -86,10 +88,14 @@ struct ContentView: View {
                 }
                 .overlay(alignment: .bottomTrailing) {
                     if showFAB {
-                        AddRecordFAB { sheet = .add }
-                            .padding(.trailing, 20)
-                            .padding(.bottom, 16)
-                            .transition(.scale(scale: 0.78).combined(with: .opacity))
+                        AddRecordFAB(
+                            onAdd: { sheet = .add },
+                            onPickPhoto: { sheet = .addPhoto },
+                            onScanDocument: { sheet = .addScan }
+                        )
+                        .padding(.trailing, 20)
+                        .padding(.bottom, 16)
+                        .transition(.scale(scale: 0.78).combined(with: .opacity))
                     }
                 }
                 .animation(.snappy(duration: 0.24), value: showFAB)
@@ -109,6 +115,7 @@ struct ContentView: View {
                 .navigationDestination(for: ToolRoute.self) { route in
                     Group {
                         switch route {
+                        case .stats: StatsView(zoom: zoom)
                         case .cinemas: CinemaOverviewView()
                         case .cinema(let name): CinemaDetailView(name: name, zoom: zoom)
                         case .cinemaMerge: CinemaMergeView()
@@ -118,6 +125,14 @@ struct ContentView: View {
                     .toolbar(.visible, for: .navigationBar)
                 }
                 .toolbar {
+                    ToolbarItem(placement: .topBarLeading) {
+                        if !store.records.isEmpty {
+                            NavigationLink(value: ToolRoute.stats) {
+                                Image(systemName: "chart.bar")
+                            }
+                            .accessibilityLabel("观影统计")
+                        }
+                    }
                     ToolbarItemGroup(placement: .topBarTrailing) {
                         if !store.records.isEmpty {
                             Button {
@@ -155,6 +170,8 @@ struct ContentView: View {
         .sheet(item: $sheet) { sheet in
             switch sheet {
             case .add: RecordFormView()
+            case .addPhoto: RecordFormView(initialScanAction: .photoLibrary)
+            case .addScan: RecordFormView(initialScanAction: .documentScan)
             case .settings: SettingsView()
             case .syncSettings: SettingsView(open: .sync)
             }
@@ -199,6 +216,11 @@ struct ContentView: View {
                     }
                     Button("随机放映", systemImage: "shuffle") {
                         screening = Screening(title: "随机", records: store.library.records, shuffled: true)
+                    }
+                }
+                Section {
+                    Button("观影统计", systemImage: "chart.bar") {
+                        path.append(ToolRoute.stats)
                     }
                 }
             }
@@ -246,7 +268,9 @@ struct ContentView: View {
 // MARK: - 底部独立添加按钮（FAB）
 
 private struct AddRecordFAB: View {
-    let action: () -> Void
+    let onAdd: () -> Void
+    let onPickPhoto: () -> Void
+    let onScanDocument: () -> Void
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var tapCount = 0
@@ -254,7 +278,7 @@ private struct AddRecordFAB: View {
     var body: some View {
         Button {
             tapCount += 1
-            action()
+            onAdd()
         } label: {
             Image(systemName: "plus")
                 .font(.system(size: 22, weight: .semibold))
@@ -280,8 +304,16 @@ private struct AddRecordFAB: View {
                 .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
         }
         .buttonStyle(FABPressStyle())
+        .contextMenu {
+            Button("从相册识票", systemImage: "photo.on.rectangle", action: onPickPhoto)
+            if VNDocumentCameraViewController.isSupported {
+                Button("扫描纸质票", systemImage: "doc.viewfinder", action: onScanDocument)
+            }
+            Button("手动录入", systemImage: "square.and.pencil", action: onAdd)
+        }
         .sensoryFeedback(.impact(flexibility: .soft), trigger: tapCount)
         .accessibilityLabel("新增记录")
+        .accessibilityHint("长按可直接识票或扫描纸质票")
     }
 }
 

@@ -40,19 +40,28 @@ enum KeyChecker {
         }
     }
 
-    static func vision(provider: VisionProvider, key: String, model: String) async -> KeyCheck {
-        let reader = TicketReader(provider: provider, apiKey: key, model: model)
+    /// 检查视觉模型 Key 并同时返回账号实际可用的模型列表，方便设置页直接点选
+    static func vision(
+        provider: VisionProvider,
+        baseURL: String?,
+        key: String,
+        model: String
+    ) async -> (check: KeyCheck, models: [String]) {
+        let reader = TicketReader(provider: provider, baseURL: baseURL, apiKey: key, model: model)
         do {
             let models = try await reader.availableModels()
             let wanted = reader.modelName
-            if models.isEmpty || models.contains(wanted) {
-                return .ok("可以用，模型 \(wanted)")
+            if wanted.isEmpty {
+                return (.warning("Key 有效（共 \(models.count) 个可用模型），请在下方选择或填写模型"), models)
             }
-            return .warning("Key 可以用，但它的模型列表里没有 \(wanted)，识别时可能失败")
+            if models.isEmpty || models.contains(wanted) {
+                return (.ok("可以用，模型 \(wanted)"), models)
+            }
+            return (.warning("Key 有效，但列表里没找到 \(wanted)，可在下方直接点选可用模型"), models)
         } catch let error as TicketReaderError {
-            return .failed(error.localizedDescription)
+            return (.failed(error.localizedDescription), [])
         } catch {
-            return .failed(describe(error, service: provider.name))
+            return (.failed(describe(error, service: provider.name)), [])
         }
     }
 

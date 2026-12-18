@@ -5,6 +5,7 @@ import MovieTrackerCore
 struct RecordFormView: View {
     /// nil 为新增
     let editing: MovieRecord?
+    let initialScanAction: InitialScanAction?
 
     @Environment(MovieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -24,6 +25,7 @@ struct RecordFormView: View {
     @State private var duplicate: DuplicateCheck?
     @State private var lastAdded: AddedNotice?
     @State private var showVisionSettings = false
+    @State private var visionSettingsRevision = 0
     /// 识别用的那张图，和表单对照着看
     @State private var ticketImage: UIImage?
     @State private var showOriginal = false
@@ -72,8 +74,9 @@ struct RecordFormView: View {
 
     private static let ordinaryHall = "普通厅"
 
-    init(editing: MovieRecord? = nil) {
+    init(editing: MovieRecord? = nil, initialScanAction: InitialScanAction? = nil) {
         self.editing = editing
+        self.initialScanAction = initialScanAction
         let r = editing
         _title = State(initialValue: r?.title ?? "")
         _day = State(initialValue: r.flatMap { RecordDate.pickerDate($0.date) } ?? .now)
@@ -106,6 +109,8 @@ struct RecordFormView: View {
                         Section {
                             TicketScanner(
                                 image: $ticketImage,
+                                initialAction: initialScanAction,
+                                settingsRevision: visionSettingsRevision,
                                 fill: fill,
                                 showImage: { showOriginal = true },
                                 openSettings: { showVisionSettings = true }
@@ -270,7 +275,9 @@ struct RecordFormView: View {
                 if image == nil { showOriginal = false }
             }
             .sensoryFeedback(.success, trigger: lastAdded)
-            .sheet(isPresented: $showVisionSettings) {
+            .sheet(isPresented: $showVisionSettings, onDismiss: {
+                visionSettingsRevision += 1
+            }) {
                 NavigationStack {
                     VisionSettingsView()
                         .toolbar {
@@ -285,9 +292,6 @@ struct RecordFormView: View {
         }
         // 弹出的表单不继承首页的强调色
         .tint(Palette.accent)
-        .task {
-            if editing == nil { focus = .title }
-        }
     }
 
     // MARK: - Rows

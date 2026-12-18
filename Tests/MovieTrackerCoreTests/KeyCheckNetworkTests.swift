@@ -64,11 +64,11 @@ private func temperature(_ body: Data?) -> Double? {
     @Test func modelListNeedsValidKey() async throws {
         let session = StubProtocol.session { request, _ in
             request.value(forHTTPHeaderField: "Authorization") == "Bearer good"
-                ? (200, #"{"data":[{"id":"kimi-k2.7-code"}]}"#)
+                ? (200, #"{"data":[{"id":"kimi-k2.5"}]}"#)
                 : (401, #"{"error":{"message":"Invalid Authentication"}}"#)
         }
         let models = try await TicketReader(provider: .moonshot, apiKey: "good", model: "", session: session).availableModels()
-        #expect(models == ["kimi-k2.7-code"])
+        #expect(models == ["kimi-k2.5"])
         #expect(StubProtocol.requests.last?.0.url?.absoluteString == "https://api.moonshot.cn/v1/models")
         await #expect(throws: TicketReaderError.invalidKey(provider: "Moonshot（Kimi）")) {
             try await TicketReader(provider: .moonshot, apiKey: "bad", model: "", session: session).availableModels()
@@ -80,7 +80,7 @@ private func temperature(_ body: Data?) -> Double? {
         let session = StubProtocol.session { _, body in
             temperature(body) == 1 ? (200, answer) : (400, #"{"error":{"message":"invalid temperature: only 1 is allowed"}}"#)
         }
-        let reader = TicketReader(provider: .moonshot, apiKey: "k", model: "moonshot-v1-8k-vision-preview", session: session)
+        let reader = TicketReader(provider: .deepseek, apiKey: "k", model: "deepseek-flash", session: session)
         let draft = try await reader.read(jpeg: Data([0xFF, 0xD8]))
         #expect(draft.title == "沙丘3")
         #expect(draft.price == 59)
@@ -95,7 +95,7 @@ private func temperature(_ body: Data?) -> Double? {
 
     @Test func readExplainsKeyAndModelErrors() async throws {
         let unknownModel = StubProtocol.session { _, _ in (404, "not found") }
-        await #expect(throws: TicketReaderError.modelNotFound(model: "kimi-k9", suggestion: "kimi-k2.7-code")) {
+        await #expect(throws: TicketReaderError.modelNotFound(model: "kimi-k9", suggestion: "kimi-k2.5")) {
             try await TicketReader(provider: .moonshot, apiKey: "k", model: "kimi-k9", session: unknownModel).read(jpeg: Data([1]))
         }
         let badKey = StubProtocol.session { _, _ in (401, "") }
@@ -105,6 +105,12 @@ private func temperature(_ body: Data?) -> Double? {
         let noKey = StubProtocol.session { _, _ in (200, "") }
         await #expect(throws: TicketReaderError.missingKey) {
             try await TicketReader(provider: .deepseek, apiKey: " ", model: "", session: noKey).read(jpeg: Data([1]))
+        }
+        await #expect(throws: TicketReaderError.missingBaseURL) {
+            try await TicketReader(provider: .custom, baseURL: "  ", apiKey: "k", model: "m", session: noKey).read(jpeg: Data([1]))
+        }
+        await #expect(throws: TicketReaderError.missingModel) {
+            try await TicketReader(provider: .custom, baseURL: "https://example.com/v1", apiKey: "k", model: " ", session: noKey).read(jpeg: Data([1]))
         }
         #expect(StubProtocol.requests.isEmpty)
     }

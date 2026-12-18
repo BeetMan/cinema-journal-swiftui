@@ -59,16 +59,19 @@ import Testing
 }
 
 @Test func lockedTemperatureModels() {
-    #expect(TicketReader.temperatureLocked("kimi-k2.7-code"))
+    #expect(TicketReader.temperatureLocked("kimi-k2.5"))
     #expect(TicketReader.temperatureLocked("kimi-k3"))
     #expect(TicketReader.temperatureLocked("kimi-thinking-preview"))
-    #expect(!TicketReader.temperatureLocked("moonshot-v1-8k-vision-preview"))
-    #expect(!TicketReader.temperatureLocked("deepseek-v4-flash-vision-exp"))
+    #expect(TicketReader.temperatureLocked("o3-mini"))
+    #expect(TicketReader.temperatureLocked("gpt-5"))
+    #expect(!TicketReader.temperatureLocked("deepseek-flash"))
+    #expect(!TicketReader.temperatureLocked("qwen3.6-flash"))
+    #expect(!TicketReader.temperatureLocked("gemini-2.5-flash"))
 }
 
 @Test func chatRequestSendsImageThenPrompt() throws {
     let request = try TicketReader.chatRequest(
-        provider: .deepseek, apiKey: "sk-test", model: "deepseek-v4-flash-vision-exp",
+        provider: .deepseek, apiKey: "sk-test", model: "deepseek-flash",
         jpeg: Data([0xFF, 0xD8, 0xFF]), prompt: "提取", temperature: 0.1
     )
     #expect(request.url?.absoluteString == "https://api.deepseek.com/v1/chat/completions")
@@ -76,7 +79,7 @@ import Testing
     #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test")
     let body = try #require(request.httpBody)
     let json = try #require(try JSONSerialization.jsonObject(with: body) as? [String: Any])
-    #expect(json["model"] as? String == "deepseek-v4-flash-vision-exp")
+    #expect(json["model"] as? String == "deepseek-flash")
     #expect(json["temperature"] as? Double == 0.1)
     let messages = try #require(json["messages"] as? [[String: Any]])
     #expect(messages.first?["role"] as? String == "user")
@@ -103,16 +106,29 @@ import Testing
     #expect(try TicketReader.parseModels(Data(json.utf8)) == ["kimi-k2.7-code", "moonshot-v1-8k-vision-preview"])
 }
 
-@Test func providerFallsBackToMoonshot() {
-    #expect(VisionProvider.find("deepseek") == .deepseek)
-    #expect(VisionProvider.find(nil) == .moonshot)
-    #expect(VisionProvider.find("other") == .moonshot)
+@Test func providerFallsBackToDeepSeek() {
+    #expect(VisionProvider.find("moonshot") == .moonshot)
+    #expect(VisionProvider.find("qwen") == .qwen)
+    #expect(VisionProvider.find("ark") == .ark)
+    #expect(VisionProvider.find("gemini") == .gemini)
+    #expect(VisionProvider.find("openai") == .openai)
+    #expect(VisionProvider.find("custom") == .custom)
+    #expect(VisionProvider.find(nil) == .deepseek)
+    #expect(VisionProvider.find("other") == .deepseek)
 }
 
 @Test func emptyModelUsesProviderDefault() {
     let reader = TicketReader(provider: .moonshot, apiKey: " k ", model: "  ")
-    #expect(reader.model == "kimi-k2.7-code")
+    #expect(reader.model == "kimi-k2.5")
     #expect(reader.apiKey == "k")
+}
+
+@Test func normalizeBaseURLStripsEndpointSuffixes() {
+    #expect(TicketReader.normalizeBaseURL("https://openrouter.ai/api/v1/")?.absoluteString == "https://openrouter.ai/api/v1")
+    #expect(TicketReader.normalizeBaseURL("https://api.example.com/v1/chat/completions")?.absoluteString == "https://api.example.com/v1")
+    #expect(TicketReader.normalizeBaseURL("https://api.example.com/v1/models")?.absoluteString == "https://api.example.com/v1")
+    #expect(TicketReader.normalizeBaseURL("ftp://bad.example.com") == nil)
+    #expect(TicketReader.normalizeBaseURL("   ") == nil)
 }
 
 @Test func tmdbKeyCheckUsesConfigurationEndpoint() {
@@ -157,4 +173,24 @@ import Testing
     #expect(ai.seat == "7排8座")
     #expect(ai.price == 45)
     #expect(ai.uncertain == [.date, .seat, .price])
+}
+
+@Test func coreGapFillingDoesNotPollutePriceOrSpecial() {
+    var ai = TicketDraft()
+    ai.title = "星海归途"
+    ai.price = nil
+    ai.special = nil
+    var local = TicketDraft()
+    local.title = "广告语"
+    local.date = "2026.12.20"
+    local.cinema = "示例影城"
+    local.price = 88
+    local.special = "中国巨幕"
+    ai.fillMissingCoreFields(from: local)
+    #expect(ai.title == "星海归途")
+    #expect(ai.date == "2026.12.20")
+    #expect(ai.cinema == "示例影城")
+    #expect(ai.price == nil)
+    #expect(ai.special == nil)
+    #expect(ai.uncertain == [.date, .cinema])
 }
