@@ -33,19 +33,13 @@ struct CinemaMergeView: View {
                     }
                 }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    NavigationLink(value: ToolRoute.cinemas) {
-                        Label("打开影院总览，手动改名或合并", systemImage: "popcorn")
-                            .font(.system(size: 14, weight: .medium))
+                if !ignored.ids.isEmpty {
+                    Button("恢复已忽略的 \(ignored.ids.count) 组") {
+                        withAnimation { ignored = IgnoreList() }
                     }
-                    if !ignored.ids.isEmpty {
-                        Button("恢复已忽略的 \(ignored.ids.count) 组") {
-                            withAnimation { ignored = IgnoreList() }
-                        }
-                        .font(.system(size: 14))
-                    }
+                    .font(.system(size: 14))
+                    .padding(.top, 8)
                 }
-                .padding(.top, 8)
             }
             .padding(.horizontal, 20)
             .padding(.top, 8)

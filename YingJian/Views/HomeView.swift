@@ -4,10 +4,13 @@ import MovieTrackerCore
 /// 首页：刊头 + 最近一场（宽屏是轮播大卡）+ 按年份分组的海报墙或票根卡片，右侧是时间轴
 struct HomeView: View {
     @Environment(MovieStore.self) private var store
+    @Environment(TicketTransitionController.self) private var ticketTransition
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(HomeLayout.storageKey) private var layout = HomeLayout.wall
     let zoom: Namespace.ID
     let play: (Screening) -> Void
+    let pushDetail: (DetailRoute, Bool) -> Void
 
     @State private var pendingDelete: MovieRecord?
     @State private var editing: MovieRecord?
@@ -66,7 +69,7 @@ struct HomeView: View {
                         .frame(height: 1)
                         .reportsBottom(to: tracker)
                 }
-                .padding(.bottom, 40)
+                .padding(.bottom, 104)
             }
             // 时间轴代替系统滚动条
             .scrollIndicators(.hidden)
@@ -77,7 +80,9 @@ struct HomeView: View {
                         proxy.scrollTo(mark.rowID, anchor: .top)
                     }
                     .padding(.top, 8)
-                    .padding(.bottom, 16)
+                    .padding(.bottom, 88)
+                    // 详情页打开或退出动画期间禁用底层时间轴触控，防止误触滑走列表导致返程坐标错位
+                    .allowsHitTesting(!ticketTransition.isActive)
                 }
             }
         }
@@ -156,24 +161,58 @@ struct HomeView: View {
 
     private func tile(_ record: MovieRecord, in section: YearSection, match: PosterMatch?) -> some View {
         let source = "wall-\(record.id)"
-        return NavigationLink(value: DetailRoute(recordID: record.id, sourceID: source)) {
-            PosterTile(record: record, match: match, zoom: zoom, sourceID: source)
+        return PosterTileCell(
+            record: record,
+            match: match,
+            zoom: zoom,
+            sourceID: source,
+            posterHidden: ticketTransition.hidesHomePoster(for: record.id),
+            onPosterFrameChange: { ticketTransition.registerPosterTile($0, cornerRadius: 9, for: record.id) },
+            onDisappear: { ticketTransition.unregisterHomeTarget(for: record.id) }
+        ) { posterFrame in
+            if reduceMotion || posterFrame.width <= 0 || posterFrame.height <= 0 {
+                pushDetail(DetailRoute(recordID: record.id, sourceID: source, transition: .zoom), true)
+            } else {
+                ticketTransition.presentFromPosterWall(
+                    record: record,
+                    match: match,
+                    posterFrame: posterFrame,
+                    cornerRadius: 9,
+                    sourceID: source
+                )
+            }
         }
-        .buttonStyle(.plain)
         .contextMenu { menu(for: record, in: section) }
     }
 
     private func card(_ record: MovieRecord, in section: YearSection, library: Library) -> some View {
         let source = "card-\(record.id)"
-        return NavigationLink(value: DetailRoute(recordID: record.id, sourceID: source)) {
-            TicketCard(
-                record: record,
-                match: library.poster(for: record),
-                ordinal: library.ordinal(of: record.id),
-                height: wide ? 196 : 180
-            )
+        let match = library.poster(for: record)
+        let ordinal = library.ordinal(of: record.id)
+        let cardHeight: CGFloat = wide ? 196 : 180
+        return TicketCardCell(
+            record: record,
+            match: match,
+            ordinal: ordinal,
+            height: cardHeight,
+            wholeHidden: ticketTransition.hidesWholeTicketCard(for: record.id),
+            posterHidden: ticketTransition.hidesHomePoster(for: record.id),
+            onFrameChange: { ticketTransition.registerTicketCard($0, height: cardHeight, for: record.id) },
+            onDisappear: { ticketTransition.unregisterHomeTarget(for: record.id) }
+        ) { cardFrame in
+            if reduceMotion || cardFrame.width <= 0 || cardFrame.height <= 0 {
+                pushDetail(DetailRoute(recordID: record.id, sourceID: source, transition: .zoom), true)
+            } else {
+                ticketTransition.presentFromTicket(
+                    record: record,
+                    match: match,
+                    ordinal: ordinal,
+                    cardFrame: cardFrame,
+                    cardHeight: cardHeight,
+                    sourceID: source
+                )
+            }
         }
-        .buttonStyle(.plain)
         .zoomSource(source, in: zoom)
         .contextMenu { menu(for: record, in: section) }
     }
@@ -240,10 +279,14 @@ private struct Masthead: View {
         }
     }
 
-    /// 影院数、城市数点进去是影院总览
+    /// 电影数点进去是片名纠错，影院数、城市数点进去是影院总览
     @ViewBuilder
     private func stats(fill: Bool) -> some View {
-        stat(library.records.count, "部电影", fill: fill)
+        NavigationLink(value: ToolRoute.titleFix) {
+            stat(library.records.count, "部电影", fill: fill, linked: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("打开片名纠错")
         NavigationLink(value: ToolRoute.cinemas) {
             stat(library.cinemaCount, "家影院", fill: fill, linked: true)
         }
@@ -396,6 +439,8 @@ struct PosterTile: View {
     let match: PosterMatch?
     let zoom: Namespace.ID
     let sourceID: String
+    var posterHidden = false
+    var onPosterFrame: ((CGRect) -> Void)? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -420,6 +465,12 @@ struct PosterTile: View {
                     }
                 }
                 .shadow(color: .black.opacity(0.16), radius: 10, y: 5)
+                .opacity(posterHidden ? 0 : 1)
+                .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .global)
+                } action: { rect in
+                    onPosterFrame?(rect)
+                }
                 .zoomSource(sourceID, in: zoom)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -445,5 +496,72 @@ struct PosterTile: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+// MARK: - 海报墙格子入口（记录封面位置以衔接一镜到底）
+
+private struct PosterTileCell: View {
+    let record: MovieRecord
+    let match: PosterMatch?
+    let zoom: Namespace.ID
+    let sourceID: String
+    let posterHidden: Bool
+    let onPosterFrameChange: (CGRect) -> Void
+    let onDisappear: () -> Void
+    let onTap: (CGRect) -> Void
+
+    @State private var posterFrame: CGRect = .zero
+
+    var body: some View {
+        Button {
+            onTap(posterFrame)
+        } label: {
+            PosterTile(
+                record: record,
+                match: match,
+                zoom: zoom,
+                sourceID: sourceID,
+                posterHidden: posterHidden
+            ) { rect in
+                posterFrame = rect
+                onPosterFrameChange(rect)
+            }
+        }
+        .buttonStyle(.plain)
+        .onDisappear { onDisappear() }
+    }
+}
+
+// MARK: - 票根卡片入口（记录屏幕位置以衔接撕票转场）
+
+private struct TicketCardCell: View {
+    let record: MovieRecord
+    let match: PosterMatch?
+    let ordinal: Int?
+    let height: CGFloat
+    let wholeHidden: Bool
+    let posterHidden: Bool
+    let onFrameChange: (CGRect) -> Void
+    let onDisappear: () -> Void
+    let onTap: (CGRect) -> Void
+
+    @State private var frame: CGRect = .zero
+
+    var body: some View {
+        Button {
+            onTap(frame)
+        } label: {
+            TicketCard(record: record, match: match, ordinal: ordinal, height: height, posterHidden: posterHidden)
+        }
+        .buttonStyle(.plain)
+        .opacity(wholeHidden ? 0 : 1)
+        .onGeometryChange(for: CGRect.self) {
+            $0.frame(in: .global)
+        } action: { rect in
+            frame = rect
+            onFrameChange(rect)
+        }
+        .onDisappear { onDisappear() }
     }
 }

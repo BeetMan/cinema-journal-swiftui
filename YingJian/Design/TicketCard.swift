@@ -38,40 +38,21 @@ struct TicketCard: View {
     let match: PosterMatch?
     let ordinal: Int?
     var height: CGFloat = 188
+    var posterHidden = false
 
-    private var stubWidth: CGFloat { (height * 0.34).rounded() }
+    var stubWidth: CGFloat { Self.stubWidth(for: height) }
+    var posterWidth: CGFloat { Self.posterWidth(for: height) }
     private var shape: SideTicketShape { SideTicketShape(stubWidth: stubWidth) }
+
+    static func stubWidth(for height: CGFloat) -> CGFloat { (height * 0.34).rounded() }
+    static func posterWidth(for height: CGFloat) -> CGFloat { (height * 2 / 3).rounded() }
 
     var body: some View {
         HStack(spacing: 0) {
-            Color.clear
-                .frame(width: (height * 2 / 3).rounded())
-                .overlay { PosterArt(path: match?.poster, title: record.title) }
-                .clipped()
-                .overlay(alignment: .topLeading) {
-                    if record.isUpcoming {
-                        Text("待看")
-                            .font(.system(size: 10, weight: .bold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 3)
-                            .background(Palette.amber, in: Capsule())
-                            .foregroundStyle(.black.opacity(0.85))
-                            .padding(8)
-                    }
-                }
-
-            details
-                .padding(.leading, 16)
-                .padding(.trailing, 14)
-                .padding(.vertical, 15)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-
-            stub
-                .frame(width: stubWidth)
-                .frame(maxHeight: .infinity)
-                .overlay(alignment: .leading) {
-                    VerticalPerforation().padding(.vertical, 14)
-                }
+            posterPanel
+                .opacity(posterHidden ? 0 : 1)
+            detailsPanel
+            stubPanel
         }
         .frame(height: height)
         .background(Palette.surface)
@@ -80,6 +61,49 @@ struct TicketCard: View {
         .shadow(color: .black.opacity(0.12), radius: 14, y: 7)
         .contentShape(shape)
         .accessibilityElement(children: .combine)
+    }
+
+    /// 左侧海报区（转场拆票时复用同一布局）
+    var posterPanel: some View {
+        Color.clear
+            .frame(width: posterWidth)
+            .overlay { PosterArt(path: match?.poster, title: record.title) }
+            .clipped()
+            .overlay(alignment: .topLeading) {
+                if record.isUpcoming {
+                    Text("待看")
+                        .font(.system(size: 10, weight: .bold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Palette.amber, in: Capsule())
+                        .foregroundStyle(.black.opacity(0.85))
+                        .padding(8)
+                }
+            }
+    }
+
+    /// 中间场次信息区（转场拆票时复用同一布局）
+    var detailsPanel: some View {
+        details
+            .padding(.leading, 16)
+            .padding(.trailing, 14)
+            .padding(.vertical, 15)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    /// 右侧存根区（含打孔线）
+    var stubPanel: some View {
+        stubContent
+            .overlay(alignment: .leading) {
+                VerticalPerforation().padding(.vertical, 14)
+            }
+    }
+
+    /// 右侧存根内容（不含打孔线，撕票动画拆开后独立渲染）
+    var stubContent: some View {
+        stub
+            .frame(width: stubWidth)
+            .frame(maxHeight: .infinity)
     }
 
     private var details: some View {

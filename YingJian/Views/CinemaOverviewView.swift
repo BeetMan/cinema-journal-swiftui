@@ -5,6 +5,7 @@ import MovieTrackerCore
 struct CinemaOverviewView: View {
     @Environment(MovieStore.self) private var store
     @Environment(\.horizontalSizeClass) private var sizeClass
+    @AppStorage(IgnoreList.cinemaMerges) private var ignoredCinemas = IgnoreList()
 
     @State private var region: String?
     @State private var chain: String?
@@ -28,8 +29,14 @@ struct CinemaOverviewView: View {
                 OverviewHeader(cinemas: all)
                     .padding(.horizontal, 20)
                     .padding(.top, 4)
+                CinemaMergeEntryCard(
+                    report: store.cleanup,
+                    ignored: ignoredCinemas
+                )
+                .padding(.horizontal, 20)
+                .padding(.top, 14)
                 filters(all)
-                    .padding(.top, 22)
+                    .padding(.top, 20)
                 if shown.isEmpty {
                     ContentUnavailableView.search(text: query)
                         .padding(.top, 40)
@@ -58,16 +65,12 @@ struct CinemaOverviewView: View {
         .navigationTitle("影院总览")
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索影院")
+        .task(id: store.revision) { await store.refreshCleanup() }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Picker("排序", selection: $sort) {
                         ForEach(Sort.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    Section {
-                        NavigationLink(value: ToolRoute.cinemaMerge) {
-                            Label("影院合并与纠错", systemImage: "arrow.triangle.merge")
-                        }
                     }
                 } label: {
                     Image(systemName: "arrow.up.arrow.down")
@@ -263,6 +266,75 @@ private struct OverviewHeader: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Palette.muted)
         }
+    }
+}
+
+/// 影院合并与纠错入口卡片：常驻在影院总览顶部显眼位置，有疑似重复影院时显示待确认徽章
+private struct CinemaMergeEntryCard: View {
+    let report: CleanupReport?
+    let ignored: IgnoreList
+
+    private let tint = Color(light: 0x0F766E, dark: 0x2DD4BF)
+
+    private var pending: [CinemaMerge] {
+        (report?.cinemaMerges ?? []).filter { !ignored.contains($0.id) }
+    }
+
+    private var detail: String {
+        guard report != nil else { return "正在检查重复或相近的影院…" }
+        guard !pending.isEmpty else { return "没发现重复影院，点进任意影院也可手动改名或并入" }
+        let same = pending.filter { $0.reason == .sameName }.count
+        let similar = pending.count - same
+        return [
+            same > 0 ? "\(same) 组只差写法" : nil,
+            similar > 0 ? "\(similar) 组名字相近" : nil,
+        ]
+        .compactMap { $0 }
+        .joined(separator: " · ") + "，确认后合并"
+    }
+
+    var body: some View {
+        NavigationLink(value: ToolRoute.cinemaMerge) {
+            HStack(spacing: 12) {
+                Image(systemName: "arrow.triangle.merge")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(tint)
+                    .frame(width: 38, height: 38)
+                    .background(tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("影院合并与纠错")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Palette.ink)
+                    Text(detail)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.muted)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+
+                Spacer(minLength: 8)
+
+                if !pending.isEmpty {
+                    Text("\(pending.count) 处待确认")
+                        .font(.system(size: 11, weight: .semibold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .foregroundStyle(.black.opacity(0.85))
+                        .background(Palette.amber, in: Capsule())
+                        .fixedSize()
+                }
+
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Palette.muted)
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .card(radius: 16)
+            .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 }
 

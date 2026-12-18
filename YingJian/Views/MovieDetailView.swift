@@ -5,6 +5,13 @@ import MovieTrackerCore
 /// 编辑、删除放在这一层：相邻几页会预先建好，放在每页里工具栏会出现好几个「编辑」
 struct MovieDetailPager: View {
     let route: DetailRoute
+    var overlayController: TicketTransitionController? = nil
+    var overlaySafeInsets: EdgeInsets = EdgeInsets()
+    var overlayTopBarOpacity: Double = 1
+    var onCurrentChange: ((String) -> Void)? = nil
+    var onScrollAtTopChange: ((Bool) -> Void)? = nil
+    var onOverlayClose: (() -> Void)? = nil
+    var onDeleteClose: (() -> Void)? = nil
 
     @Environment(MovieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
@@ -15,20 +22,55 @@ struct MovieDetailPager: View {
     @State private var pendingDelete: MovieRecord?
     @State private var deleteOnExit: String?
 
-    init(route: DetailRoute) {
+    init(
+        route: DetailRoute,
+        overlayController: TicketTransitionController? = nil,
+        overlaySafeInsets: EdgeInsets = EdgeInsets(),
+        overlayTopBarOpacity: Double = 1,
+        onCurrentChange: ((String) -> Void)? = nil,
+        onScrollAtTopChange: ((Bool) -> Void)? = nil,
+        onOverlayClose: (() -> Void)? = nil,
+        onDeleteClose: (() -> Void)? = nil
+    ) {
         self.route = route
+        self.overlayController = overlayController
+        self.overlaySafeInsets = overlaySafeInsets
+        self.overlayTopBarOpacity = overlayTopBarOpacity
+        self.onCurrentChange = onCurrentChange
+        self.onScrollAtTopChange = onScrollAtTopChange
+        self.onOverlayClose = onOverlayClose
+        self.onDeleteClose = onDeleteClose
         _current = State(initialValue: route.recordID)
+    }
+
+    private var isOverlay: Bool { overlayController != nil }
+    /// iPhone Duo 侧边状态栏形态：右侧留出较宽安全区、顶部无刘海安全区
+    private var hasTrailingRail: Bool {
+        overlaySafeInsets.trailing >= 44 && overlaySafeInsets.top < 36
     }
 
     var body: some View {
         let library = store.library
         let ids = frozenIDs ?? scopeIDs(library)
         let record = current.flatMap { library.record(id: $0) }
+        let topContentInset: CGFloat = isOverlay
+            ? (hasTrailingRail ? 44 : overlaySafeInsets.top + TicketTransitionController.overlayTopBarHeight)
+            : 0
+        let trailingSafeInset: CGFloat = isOverlay ? overlaySafeInsets.trailing : 0
+        let leadingSafeInset: CGFloat = isOverlay ? overlaySafeInsets.leading : 0
         ScrollViewReader { proxy in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
                     ForEach(ids, id: \.self) { id in
-                        MovieDetailView(recordID: id) { pendingDelete = $0 }
+                        MovieDetailView(
+                            recordID: id,
+                            isCurrentPage: id == current,
+                            topContentInset: topContentInset,
+                            leadingSafeInset: leadingSafeInset,
+                            trailingSafeInset: trailingSafeInset,
+                            bottomSafeInset: isOverlay ? overlaySafeInsets.bottom : 0,
+                            onScrollAtTopChange: onScrollAtTopChange
+                        ) { pendingDelete = $0 }
                             .containerRelativeFrame(.horizontal)
                     }
                 }
@@ -42,41 +84,48 @@ struct MovieDetailPager: View {
         .hidesTopScrollEdgeEffect()
         // 相邻那页不从两侧安全区（Duo 右边的状态栏一列、横屏时的刘海两侧）露出来
         .clipShape(HorizontalClip())
-        // 背景跟着当前这部片淡入淡出
-        .background {
-            ZStack {
-                Palette.background
-                if let record {
-                    Backdrop(path: library.poster(for: record)?.poster, title: record.title)
-                        .id(record.id)
-                        .transition(.opacity)
-                }
+        // 用同步 overlay 叠放导航控件：标准机在顶栏，iPhone Duo 自动归位到右侧侧边栏
+        .overlay(alignment: .top) {
+            if isOverlay {
+                overlayChrome(ids: ids, record: record)
             }
-            .animation(.easeInOut(duration: 0.45), value: record?.id)
-            .ignoresSafeArea()
+        }
+        // 背景跟着当前这部片平滑过渡，旧图 100% 托底、新图 0 → 1 淡入，中间绝不闪黑
+        .background {
+            if let record {
+                CrossfadingBackdrop(
+                    recordID: record.id,
+                    path: library.poster(for: record)?.poster,
+                    title: record.title
+                )
+            } else {
+                Palette.background.ignoresSafeArea()
+            }
         }
         .onAppear {
             if frozenIDs == nil { frozenIDs = ids }
+            if let current { onCurrentChange?(current) }
+        }
+        .onChange(of: current) { _, value in
+            if let value { onCurrentChange?(value) }
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if ids.count > 1, let i = current.flatMap({ ids.firstIndex(of: $0) }) {
-                ToolbarItem(placement: .principal) {
-                    // 垫一层深色磨砂：海报偏亮时（比如沙丘）白字照样看得清；往下滚时票根的字从底下经过，
-                    // 也被虚化压暗，不会和页码叠成一团
-                    Text(verbatim: "\(i + 1) / \(ids.count)")
-                        .font(Typeface.mono(12))
-                        .foregroundStyle(.white.opacity(0.85))
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 4)
-                        .background(.ultraThinMaterial, in: Capsule())
-                        .environment(\.colorScheme, .dark)
-                        .accessibilityLabel("第 \(i + 1) 部，共 \(ids.count) 部，左右滑动切换")
+            if !isOverlay {
+                if ids.count > 1, let i = current.flatMap({ ids.firstIndex(of: $0) }) {
+                    ToolbarItem(placement: .principal) {
+                        pagePill(index: i, total: ids.count)
+                    }
                 }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
-                Button("编辑") { editing = record }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        editing = record
+                    } label: {
+                        Image(systemName: "pencil")
+                    }
+                    .accessibilityLabel("编辑")
                     .disabled(record == nil)
+                }
             }
         }
         .sheet(item: $editing) { record in
@@ -91,7 +140,11 @@ struct MovieDetailPager: View {
             // 先退出再删，免得页面在转场时闪成「已删除」
             Button("删除", role: .destructive) {
                 deleteOnExit = record.id
-                dismiss()
+                if let onDeleteClose {
+                    onDeleteClose()
+                } else {
+                    dismiss()
+                }
             }
         } message: { record in
             Text("「\(record.title)」会从所有同步的设备上删除")
@@ -99,6 +152,91 @@ struct MovieDetailPager: View {
         .onDisappear {
             if let deleteOnExit { store.delete(id: deleteOnExit) }
         }
+    }
+
+    /// 垫一层深色磨砂：海报偏亮时（比如沙丘）白字照样看得清；往下滚时票根的字从底下经过，
+    /// 也被虚化压暗，不会和页码叠成一团
+    private func pagePill(index: Int, total: Int) -> some View {
+        Text(verbatim: "\(index + 1) / \(total)")
+            .font(Typeface.mono(12))
+            .foregroundStyle(.white.opacity(0.85))
+            .padding(.horizontal, 10)
+            .padding(.vertical, 4)
+            .background(.ultraThinMaterial, in: Capsule())
+            .environment(\.colorScheme, .dark)
+            .accessibilityLabel("第 \(index + 1) 部，共 \(total) 部，左右滑动切换")
+    }
+
+    /// 同树呈现时的悬浮控件：普通机放顶栏，iPhone Duo 侧边状态栏形态把返回和编辑图标放到右侧侧栏
+    @ViewBuilder
+    private func overlayChrome(ids: [String], record: MovieRecord?) -> some View {
+        if hasTrailingRail {
+            ZStack(alignment: .topTrailing) {
+                if ids.count > 1, let i = current.flatMap({ ids.firstIndex(of: $0) }) {
+                    pagePill(index: i, total: ids.count)
+                        .frame(maxWidth: .infinity)
+                        .padding(.leading, overlaySafeInsets.leading)
+                        .padding(.trailing, overlaySafeInsets.trailing)
+                        .padding(.top, 14)
+                }
+
+                // 紧跟 iPhone Duo 右侧状态区下方竖排返回与编辑图标
+                VStack(spacing: 12) {
+                    overlayBackButton(size: 44)
+                    overlayEditButton(record: record, size: 44)
+                }
+                .frame(width: overlaySafeInsets.trailing)
+                .padding(.top, 166)
+            }
+            .opacity(overlayTopBarOpacity)
+        } else {
+            ZStack {
+                HStack {
+                    overlayBackButton(size: 40)
+                    Spacer()
+                    overlayEditButton(record: record, size: 40)
+                }
+
+                if ids.count > 1, let i = current.flatMap({ ids.firstIndex(of: $0) }) {
+                    pagePill(index: i, total: ids.count)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.leading, overlaySafeInsets.leading)
+            .padding(.trailing, overlaySafeInsets.trailing)
+            .frame(height: TicketTransitionController.overlayTopBarHeight)
+            .padding(.top, overlaySafeInsets.top)
+            .opacity(overlayTopBarOpacity)
+        }
+    }
+
+    private func overlayBackButton(size: CGFloat) -> some View {
+        Button {
+            onOverlayClose?()
+        } label: {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Palette.ink)
+                .frame(width: size, height: size)
+                .overlayBarGlass(circle: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("返回")
+    }
+
+    private func overlayEditButton(record: MovieRecord?, size: CGFloat) -> some View {
+        Button {
+            editing = record
+        } label: {
+            Image(systemName: "pencil")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Palette.accent)
+                .frame(width: size, height: size)
+                .overlayBarGlass(circle: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("编辑")
+        .disabled(record == nil)
     }
 
     private func scopeIDs(_ library: Library) -> [String] {
@@ -114,13 +252,23 @@ struct MovieDetailPager: View {
 /// 详情页的一页：海报 + 票根 + 影片资料；宽屏时海报在左、票根在右
 struct MovieDetailView: View {
     let recordID: String
+    var isCurrentPage = true
+    var topContentInset: CGFloat = 0
+    var leadingSafeInset: CGFloat = 0
+    var trailingSafeInset: CGFloat = 0
+    var bottomSafeInset: CGFloat = 0
+    var onScrollAtTopChange: ((Bool) -> Void)? = nil
     let onDelete: (MovieRecord) -> Void
 
     @Environment(MovieStore.self) private var store
+    @Environment(TicketTransitionController.self) private var ticketTransition
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         let library = store.library
+        let hidePoster = ticketTransition.hidesDetailPoster(for: recordID)
+        let entering = ticketTransition.phase == .entering && ticketTransition.session?.record.id == recordID
+        let showContent = !entering || ticketTransition.enterLaunched
         if let record = library.record(id: recordID) {
             let match = library.poster(for: record)
             let ticket = TicketStub(
@@ -131,7 +279,7 @@ struct MovieDetailView: View {
             ScrollView {
                 if sizeClass == .regular {
                     HStack(alignment: .top, spacing: 48) {
-                        poster(match, title: record.title, width: 320)
+                        poster(match, title: record.title, width: 320, hidden: hidePoster)
                             .padding(.top, 8)
                         VStack(alignment: .leading, spacing: 26) {
                             titleBlock(record, match: match, alignment: .leading)
@@ -140,34 +288,45 @@ struct MovieDetailView: View {
                             deleteButton(record)
                         }
                         .frame(maxWidth: 520)
+                        .offset(y: showContent ? 0 : 20)
+                        .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.4).delay(0.06), value: showContent)
                     }
                     .padding(.horizontal, 40)
-                    .padding(.top, 16)
-                    .padding(.bottom, 48)
+                    .padding(.top, topContentInset + 16)
+                    .padding(.bottom, 48 + bottomSafeInset)
                     .frame(maxWidth: 1000)
                     .frame(maxWidth: .infinity)
+                    .padding(.leading, leadingSafeInset)
+                    .padding(.trailing, trailingSafeInset)
                 } else {
                     VStack(spacing: 26) {
-                        poster(match, title: record.title, width: 210)
-                            .padding(.top, 12)
-                        titleBlock(record, match: match, alignment: .center)
-                        ticket
-                        FilmInfoSection(record: record, match: match)
-                        deleteButton(record)
-                            .padding(.top, 6)
+                        poster(match, title: record.title, width: 210, hidden: hidePoster)
+                            .padding(.top, topContentInset + 12)
+                        VStack(spacing: 26) {
+                            titleBlock(record, match: match, alignment: .center)
+                            ticket
+                            FilmInfoSection(record: record, match: match)
+                            deleteButton(record)
+                                .padding(.top, 6)
+                        }
+                        .offset(y: showContent ? 0 : 20)
+                        .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.4).delay(0.06), value: showContent)
                     }
                     .padding(.horizontal, 20)
-                    .padding(.bottom, 48)
+                    .padding(.bottom, 48 + bottomSafeInset)
                     .frame(maxWidth: 560)
                     .frame(maxWidth: .infinity)
+                    .padding(.leading, leadingSafeInset)
+                    .padding(.trailing, trailingSafeInset)
                 }
             }
+            .modifier(ScrollAtTopObserver(active: isCurrentPage, onAtTopChange: onScrollAtTopChange))
         } else {
             ContentUnavailableView("这条记录已删除", systemImage: "film")
         }
     }
 
-    private func poster(_ match: PosterMatch?, title: String, width: CGFloat) -> some View {
+    private func poster(_ match: PosterMatch?, title: String, width: CGFloat, hidden: Bool) -> some View {
         PosterArt(path: match?.poster, title: title, size: "w500")
             .frame(width: width, height: (width * 1.5).rounded())
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -176,6 +335,16 @@ struct MovieDetailView: View {
                     .strokeBorder(.white.opacity(0.1), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.45), radius: 26, y: 16)
+            .opacity(hidden ? 0 : 1)
+            .onGeometryChange(for: CGRect.self) {
+                $0.frame(in: .global)
+            } action: { frame in
+                ticketTransition.reportDetailPosterFrame(
+                    frame,
+                    for: recordID,
+                    screenWidth: TicketTransitionController.windowBounds().width
+                )
+            }
     }
 
     private func deleteButton(_ record: MovieRecord) -> some View {
@@ -213,6 +382,51 @@ private extension View {
             scrollEdgeEffectHidden(true, for: .top)
         } else {
             self
+        }
+    }
+
+    /// 悬浮顶栏按钮的玻璃质感（iOS 26 用原生 Liquid Glass，低版本回退磨砂材质）
+    @ViewBuilder
+    func overlayBarGlass(circle: Bool) -> some View {
+        if #available(iOS 26.0, *) {
+            if circle {
+                self.glassEffect(.regular.interactive(), in: .circle)
+            } else {
+                self.glassEffect(.regular.interactive(), in: .capsule)
+            }
+        } else {
+            if circle {
+                self.background(.ultraThinMaterial, in: Circle())
+                    .overlay(Circle().strokeBorder(Palette.hairline, lineWidth: 0.5))
+            } else {
+                self.background(.ultraThinMaterial, in: Capsule())
+                    .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 0.5))
+            }
+        }
+    }
+}
+
+/// 实时上报当前页纵向 ScrollView 是否在最顶部，供下拉退出手势精准判断是否接管
+private struct ScrollAtTopObserver: ViewModifier {
+    let active: Bool
+    let onAtTopChange: ((Bool) -> Void)?
+
+    @State private var atTop = true
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), let onAtTopChange {
+            content
+                .onScrollGeometryChange(for: Bool.self) { geo in
+                    (geo.contentOffset.y + geo.contentInsets.top) <= 4
+                } action: { _, value in
+                    atTop = value
+                    if active { onAtTopChange(value) }
+                }
+                .onChange(of: active, initial: true) { _, isActive in
+                    if isActive { onAtTopChange(atTop) }
+                }
+        } else {
+            content
         }
     }
 }
@@ -259,33 +473,149 @@ private struct HorizontalClip: Shape {
     }
 }
 
-/// 虚化海报做底，往下渐隐到背景色
+/// 平滑过渡的虚化海报背景：旧背景 100% 不透明托底，新背景在上方从 0 → 1 线性叠化，
+/// 任意过渡时刻总不透明度恒为 1，左右翻页背景色自然过渡、彻底不闪黑
+private struct CrossfadingBackdrop: View {
+    let recordID: String
+    let path: String?
+    let title: String
+
+    @State private var current: Layer
+    @State private var previous: Layer?
+    @State private var shouldAnimateCurrent = false
+    @State private var cleanupTask: Task<Void, Never>?
+
+    private struct Layer: Equatable {
+        let id: String
+        let path: String?
+        let title: String
+    }
+
+    init(recordID: String, path: String?, title: String) {
+        self.recordID = recordID
+        self.path = path
+        self.title = title
+        _current = State(initialValue: Layer(id: recordID, path: path, title: title))
+    }
+
+    var body: some View {
+        ZStack(alignment: .top) {
+            Palette.background
+            if let previous {
+                Backdrop(path: previous.path, title: previous.title)
+                    .id(previous.id)
+            }
+            CrossfadeInBackdrop(
+                path: current.path,
+                title: current.title,
+                animateIn: shouldAnimateCurrent
+            )
+            .id(current.id)
+        }
+        .ignoresSafeArea()
+        .onChange(of: recordID) { _, newID in
+            let next = Layer(id: newID, path: path, title: title)
+            guard next != current else { return }
+            cleanupTask?.cancel()
+            previous = current
+            shouldAnimateCurrent = true
+            current = next
+            // 淡入完全覆盖后释放旧层，此时 current 已是 100% 不透明，卸载完全不可见
+            cleanupTask = Task {
+                try? await Task.sleep(for: .milliseconds(520))
+                guard !Task.isCancelled else { return }
+                previous = nil
+            }
+        }
+        .onChange(of: path) { _, newPath in
+            if current.id == recordID, current.path != newPath {
+                current = Layer(id: recordID, path: newPath, title: title)
+            }
+        }
+    }
+}
+
+/// 独立挂载的新背景层：从 0 → 1 平滑淡入，不会被同轮状态更新合并掉动画
+private struct CrossfadeInBackdrop: View {
+    let path: String?
+    let title: String
+    let animateIn: Bool
+
+    @State private var opacity: Double
+
+    init(path: String?, title: String, animateIn: Bool) {
+        self.path = path
+        self.title = title
+        self.animateIn = animateIn
+        _opacity = State(initialValue: animateIn ? 0 : 1)
+    }
+
+    var body: some View {
+        Backdrop(path: path, title: title)
+            .opacity(opacity)
+            .onAppear {
+                guard animateIn, opacity < 1 else { return }
+                withAnimation(.easeInOut(duration: 0.45)) {
+                    opacity = 1
+                }
+            }
+    }
+}
+
+/// 单张虚化海报背景（与 Palette.background 合成单张不透明 GPU 纹理，避免交叉叠化时透出黑底）
 private struct Backdrop: View {
     let path: String?
     let title: String
 
     @Environment(\.colorScheme) private var colorScheme
+    @State private var loaded: UIImage?
+
+    private var url: URL? { path.flatMap { PosterLoader.url($0, size: "w342") } }
+
+    private var image: UIImage? {
+        if let loaded { return loaded }
+        return PosterLoader.shared.bestCachedImage(for: path)
+    }
 
     var body: some View {
         ZStack(alignment: .top) {
             Palette.background
-            PosterArt(path: path, title: title)
-                .frame(height: 560)
-                .frame(maxWidth: .infinity)
-                .clipped()
-                .blur(radius: 60, opaque: true)
-                .opacity(colorScheme == .dark ? 0.7 : 0.5)
-                .mask(
-                    LinearGradient(
-                        stops: [
-                            .init(color: .black, location: 0),
-                            .init(color: .black.opacity(0.7), location: 0.55),
-                            .init(color: .clear, location: 1),
-                        ],
-                        startPoint: .top, endPoint: .bottom
-                    )
+            Group {
+                if let image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    // 未下载完成时先用同片名色调的文字海报做虚化底，绝不闪暗灰/纯黑
+                    TypographicPoster(title: title)
+                }
+            }
+            .frame(height: 560)
+            .frame(maxWidth: .infinity)
+            .clipped()
+            .blur(radius: 60, opaque: true)
+            .opacity(colorScheme == .dark ? 0.7 : 0.5)
+            .mask(
+                LinearGradient(
+                    stops: [
+                        .init(color: .black, location: 0),
+                        .init(color: .black.opacity(0.7), location: 0.55),
+                        .init(color: .clear, location: 1),
+                    ],
+                    startPoint: .top, endPoint: .bottom
                 )
+            )
         }
+        // 整层（含底色 + 虚化海报）缓存为单张不透明 Metal 纹理，过渡期零黑闪、零逐帧模糊重算
+        .drawingGroup()
         .ignoresSafeArea()
+        .task(id: url) {
+            guard let url else { return }
+            if let hit = PosterLoader.shared.bestCachedImage(for: path) {
+                loaded = hit
+            } else if let fetched = await PosterLoader.shared.load(url) {
+                withAnimation(.easeOut(duration: 0.3)) { loaded = fetched }
+            }
+        }
     }
 }

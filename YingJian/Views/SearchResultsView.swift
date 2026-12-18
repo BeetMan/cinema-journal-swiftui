@@ -1,6 +1,132 @@
 import SwiftUI
 import MovieTrackerCore
 
+/// 按顶栏搜索按钮后展开的搜索层：默认不占首页空间，点「取消」回到原滚动位置
+struct SearchOverlay: View {
+    @Binding var query: String
+    let zoom: Namespace.ID
+    let onClose: () -> Void
+
+    @Environment(MovieStore.self) private var store
+    @FocusState private var focused: Bool
+
+    private var trimmed: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            searchBar
+            Rectangle()
+                .fill(Palette.hairline)
+                .frame(height: 0.5)
+            if trimmed.isEmpty {
+                suggestions
+            } else {
+                SearchResultsView(query: trimmed, zoom: zoom)
+            }
+        }
+        .background(Palette.background.ignoresSafeArea())
+        .onAppear {
+            if trimmed.isEmpty { focused = true }
+        }
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Palette.muted)
+                TextField("片名、影院、城市、制式、备注", text: $query)
+                    .font(.system(size: 16))
+                    .foregroundStyle(Palette.ink)
+                    .focused($focused)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                if !query.isEmpty {
+                    Button {
+                        query = ""
+                        focused = true
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 16))
+                            .foregroundStyle(Palette.muted)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除搜索词")
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(Palette.surface, in: Capsule())
+            .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
+
+            Button("取消") {
+                focused = false
+                onClose()
+            }
+            .font(.system(size: 16, weight: .medium))
+            .foregroundStyle(Palette.accent)
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 10)
+    }
+
+    /// 还没输入时列出常用城市与制式，点一下直接搜
+    private var suggestions: some View {
+        let library = store.library
+        let regions = Array(library.regions.prefix(8))
+        let formats = Array(rankedValues(library.records.map { $0.special ?? "" } + library.records.map(\.format)).prefix(8))
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                if !regions.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("城市").eyebrow()
+                        FlowLayout(spacing: 8) {
+                            ForEach(regions, id: \.self) { city in
+                                suggestionChip(city)
+                            }
+                        }
+                    }
+                }
+                if !formats.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("制式与特效厅").eyebrow()
+                        FlowLayout(spacing: 8) {
+                            ForEach(formats, id: \.self) { fmt in
+                                suggestionChip(fmt)
+                            }
+                        }
+                    }
+                }
+                Text("支持空格分隔多个词同时搜索，例如「深圳 IMAX」")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Palette.muted)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 20)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .scrollDismissesKeyboard(.immediately)
+    }
+
+    private func suggestionChip(_ text: String) -> some View {
+        Button {
+            query = text
+            focused = false
+        } label: {
+            Text(text)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Palette.ink)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background(Palette.surface, in: Capsule())
+                .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
 /// 搜索结果：片名、影院、城市、影厅、座位、制式、特效厅、备注、日期都能搜，
 /// 空格隔开的几个词要同时命中（比如「深圳 IMAX」）。点进详情后左右滑动只在结果里切换
 struct SearchResultsView: View {

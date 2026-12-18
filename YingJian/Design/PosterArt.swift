@@ -29,6 +29,14 @@ final class PosterLoader: @unchecked Sendable {
         memory.object(forKey: url as NSURL)
     }
 
+    /// 同步读取内存中已缓存的最高清版本（用于一镜到底转场，避免飞行途中异步切换闪烁）
+    func bestCachedImage(for path: String?) -> UIImage? {
+        guard let path else { return nil }
+        if let large = Self.url(path, size: "w500"), let hit = cached(large) { return hit }
+        if let small = Self.url(path, size: "w342"), let hit = cached(small) { return hit }
+        return nil
+    }
+
     func load(_ url: URL) async -> UIImage? {
         if let hit = cached(url) { return hit }
         guard let result = try? await session.data(from: url),
