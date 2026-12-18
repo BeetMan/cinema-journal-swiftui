@@ -45,6 +45,7 @@ targets:
         CFBundleName: 影见
         CFBundleDisplayName: 影见
         NSCameraUsageDescription: 拍下纸质电影票，自动识别片名、场次和座位
+        NSPhotoLibraryAddUsageDescription: 保存票根卡片和年度观影报告图片到相册
         UISupportedInterfaceOrientations:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft

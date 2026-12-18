@@ -19,6 +19,7 @@ struct MovieDetailPager: View {
     /// 进来时定下的顺序：在这里改了日期、影院，页面也不会跳走
     @State private var frozenIDs: [String]?
     @State private var editing: MovieRecord?
+    @State private var sharing: MovieRecord?
     @State private var pendingDelete: MovieRecord?
     @State private var deleteOnExit: String?
 
@@ -117,7 +118,15 @@ struct MovieDetailPager: View {
                         pagePill(index: i, total: ids.count)
                     }
                 }
-                ToolbarItem(placement: .topBarTrailing) {
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {
+                        sharing = record
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("分享票根")
+                    .disabled(record == nil)
+
                     Button {
                         editing = record
                     } label: {
@@ -130,6 +139,9 @@ struct MovieDetailPager: View {
         }
         .sheet(item: $editing) { record in
             RecordFormView(editing: record)
+        }
+        .sheet(item: $sharing) { record in
+            SharePreviewSheet(mode: .ticket(record: record))
         }
         .confirmationDialog(
             "删除这条记录？",
@@ -180,9 +192,10 @@ struct MovieDetailPager: View {
                         .padding(.top, 14)
                 }
 
-                // 紧跟 iPhone Duo 右侧状态区下方竖排返回与编辑图标
+                // 紧跟 iPhone Duo 右侧状态区下方竖排返回、分享与编辑图标
                 VStack(spacing: 12) {
                     overlayBackButton(size: 44)
+                    overlayShareButton(record: record, size: 44)
                     overlayEditButton(record: record, size: 44)
                 }
                 .frame(width: overlaySafeInsets.trailing)
@@ -194,7 +207,10 @@ struct MovieDetailPager: View {
                 HStack {
                     overlayBackButton(size: 40)
                     Spacer()
-                    overlayEditButton(record: record, size: 40)
+                    HStack(spacing: 10) {
+                        overlayShareButton(record: record, size: 40)
+                        overlayEditButton(record: record, size: 40)
+                    }
                 }
 
                 if ids.count > 1, let i = current.flatMap({ ids.firstIndex(of: $0) }) {
@@ -222,6 +238,21 @@ struct MovieDetailPager: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("返回")
+    }
+
+    private func overlayShareButton(record: MovieRecord?, size: CGFloat) -> some View {
+        Button {
+            sharing = record
+        } label: {
+            Image(systemName: "square.and.arrow.up")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Palette.ink)
+                .frame(width: size, height: size)
+                .overlayBarGlass(circle: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("分享票根")
+        .disabled(record == nil)
     }
 
     private func overlayEditButton(record: MovieRecord?, size: CGFloat) -> some View {

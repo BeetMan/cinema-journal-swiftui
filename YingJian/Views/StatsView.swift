@@ -13,6 +13,13 @@ struct StatsView: View {
 
     @State private var scrollTab: StatsTab? = .all
     @State private var trendMetric: TrendMetric = .count
+    @State private var reviewShare: ReviewShareTarget?
+
+    private struct ReviewShareTarget: Identifiable {
+        let year: Int
+        let availableYears: [Int]
+        var id: Int { year }
+    }
 
     enum StatsTab: Hashable {
         case all
@@ -92,6 +99,21 @@ struct StatsView: View {
         .navigationTitle("观影统计")
         .navigationBarTitleDisplayMode(.inline)
         .sensoryFeedback(.selection, trigger: activeTab)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                if let defaultYear = activeTab.year ?? availableYears.first {
+                    Button {
+                        reviewShare = ReviewShareTarget(year: defaultYear, availableYears: availableYears)
+                    } label: {
+                        Image(systemName: "square.and.arrow.up")
+                    }
+                    .accessibilityLabel("年度报告")
+                }
+            }
+        }
+        .sheet(item: $reviewShare) { target in
+            SharePreviewSheet(mode: .annualReview(year: target.year, availableYears: target.availableYears))
+        }
     }
 
     // MARK: - 顶部年份栏
