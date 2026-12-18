@@ -6,6 +6,7 @@ struct SearchView: View {
     let zoom: Namespace.ID
 
     @Environment(MovieStore.self) private var store
+    @AppStorage(HomeLayout.storageKey) private var layout = HomeLayout.wall
     @State private var filter = RecordFilter()
     @State private var searchActive = false
     @State private var didAutoFocus = false
@@ -37,6 +38,19 @@ struct SearchView: View {
         .background(Palette.background)
         .navigationTitle("搜索与筛选")
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    withAnimation(.snappy(duration: 0.22)) {
+                        layout = layout == .wall ? .tickets : .wall
+                    }
+                } label: {
+                    Image(systemName: layout == .wall ? HomeLayout.tickets.icon : HomeLayout.wall.icon)
+                        .foregroundStyle(Palette.ink)
+                }
+                .accessibilityLabel(layout == .wall ? "切换为票根卡片" : "切换为海报墙")
+            }
+        }
         .searchable(
             text: $filter.query,
             isPresented: $searchActive,
@@ -274,13 +288,36 @@ struct SearchView: View {
     }
 }
 
-/// 搜索与筛选结果：支持空格分词与结构化条件组合，点进详情后左右滑动只在结果里切换
+/// 搜索与筛选结果：与首页共用海报墙 / 票根卡片布局，点进详情后左右滑动只在结果里切换
 struct SearchResultsView: View {
     let filter: RecordFilter
     let photoIDs: Set<String>
     let zoom: Namespace.ID
 
     @Environment(MovieStore.self) private var store
+    @Environment(\.horizontalSizeClass) private var sizeClass
+    @AppStorage(HomeLayout.storageKey) private var layout = HomeLayout.wall
+    @State private var contentWidth: CGFloat = 0
+
+    private var wide: Bool { sizeClass == .regular }
+
+    private var spacing: CGFloat {
+        switch layout {
+        case .wall: wide ? 18 : 14
+        case .tickets: 18
+        }
+    }
+
+    private var rowSpacing: CGFloat { layout == .wall ? 22 : 18 }
+
+    private var columns: Int {
+        let measured = switch layout {
+        case .wall: HomeFeed.columns(width: contentWidth, minimum: wide ? 150 : 104, spacing: spacing)
+        case .tickets: wide ? HomeFeed.columns(width: contentWidth, minimum: 380, spacing: spacing) : 1
+        }
+        if measured > 0 { return measured }
+        return layout == .tickets ? (wide ? 2 : 1) : (wide ? 5 : 3)
+    }
 
     var body: some View {
         let library = store.library
@@ -298,42 +335,65 @@ struct SearchResultsView: View {
             }
         }()
         let ids = records.map(\.id)
-
-        List {
-            if !cinemas.isEmpty {
-                Section {
-                    ForEach(cinemas.prefix(6)) { cinema in
-                        NavigationLink(value: ToolRoute.cinema(cinema.name)) {
-                            CinemaResultRow(cinema: cinema)
-                        }
-                        .listRowBackground(Color.clear)
-                    }
-                } header: {
-                    Text("影院").eyebrow()
-                }
-            }
-            if !records.isEmpty {
-                Section {
-                    ForEach(records) { record in
-                        let source = "search-\(record.id)"
-                        NavigationLink(value: DetailRoute(recordID: record.id, sourceID: source, scope: .list(ids))) {
-                            RecordResultRow(
-                                record: record,
-                                match: library.poster(for: record),
-                                hasPhoto: photoIDs.contains(record.id),
-                                zoom: zoom,
-                                sourceID: source
-                            )
-                        }
-                        .listRowBackground(Color.clear)
-                    }
-                } header: {
-                    Text("\(records.count) 场").eyebrow()
-                }
-            }
+        let cols = max(columns, 1)
+        let rows = stride(from: 0, to: records.count, by: cols).map { start in
+            Array(records[start..<min(start + cols, records.count)])
         }
-        .listStyle(.plain)
-        .scrollContentBackground(.hidden)
+
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                if !cinemas.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("影院").eyebrow()
+                            .padding(.horizontal, wide ? 24 : 20)
+                        VStack(spacing: 0) {
+                            ForEach(Array(cinemas.prefix(6).enumerated()), id: \.element.id) { index, cinema in
+                                NavigationLink(value: ToolRoute.cinema(cinema.name)) {
+                                    CinemaResultRow(cinema: cinema)
+                                        .padding(.horizontal, 14)
+                                        .padding(.vertical, 10)
+                                        .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                if index < min(cinemas.count, 6) - 1 {
+                                    Divider().overlay(Palette.hairline).padding(.leading, 68)
+                                }
+                            }
+                        }
+                        .background(Palette.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                                .strokeBorder(Palette.hairline, lineWidth: 0.5)
+                        )
+                        .padding(.horizontal, 16)
+                    }
+                    .padding(.top, 16)
+                }
+
+                if !records.isEmpty {
+                    Text("\(records.count) 场").eyebrow()
+                        .padding(.horizontal, wide ? 24 : 20)
+                        .padding(.top, cinemas.isEmpty ? 16 : 24)
+                        .padding(.bottom, 12)
+
+                    ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, rowRecords in
+                        HStack(alignment: .top, spacing: spacing) {
+                            ForEach(rowRecords) { record in
+                                resultCell(record, library: library, ids: ids)
+                                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                            }
+                            ForEach(rowRecords.count..<cols, id: \.self) { _ in
+                                Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                            }
+                        }
+                        .padding(.horizontal, 16)
+                        .padding(.top, rowIndex == 0 ? 0 : rowSpacing)
+                    }
+                }
+            }
+            .padding(.bottom, 32)
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width - 32 } action: { contentWidth = $0 }
         .scrollDismissesKeyboard(.interactively)
         .background(Palette.background)
         .overlay {
@@ -350,69 +410,26 @@ struct SearchResultsView: View {
             }
         }
     }
-}
 
-private struct RecordResultRow: View {
-    let record: MovieRecord
-    let match: PosterMatch?
-    let hasPhoto: Bool
-    let zoom: Namespace.ID
-    let sourceID: String
-
-    var body: some View {
-        HStack(spacing: 14) {
-            PosterArt(path: match?.poster, title: record.title)
-                .frame(width: 46, height: 69)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 6, style: .continuous)
-                        .strokeBorder(Palette.hairline, lineWidth: 0.5)
-                }
-                .zoomSource(sourceID, in: zoom)
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text(record.title)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Palette.ink)
-                        .lineLimit(1)
-                    if record.isUpcoming {
-                        Text("待看")
-                            .font(.system(size: 10, weight: .bold))
-                            .padding(.horizontal, 5)
-                            .padding(.vertical, 2)
-                            .background(Palette.amber, in: Capsule())
-                            .foregroundStyle(.black.opacity(0.85))
-                    }
-                    if hasPhoto {
-                        Image(systemName: "ticket.fill")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Palette.accent.opacity(0.85))
-                            .accessibilityLabel("已留档票根原图")
-                    }
-                }
-                HStack(spacing: 8) {
-                    Text(verbatim: RecordDate.full(record.date))
-                        .font(Typeface.mono(12))
-                        .foregroundStyle(Palette.muted)
-                    if let price = record.price {
-                        Text(verbatim: formatPrice(price, currency: record.currency))
-                            .font(Typeface.mono(11.5))
-                            .foregroundStyle(Palette.muted)
-                    }
-                }
-                if !place.isEmpty {
-                    Text(verbatim: place)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Palette.muted)
-                        .lineLimit(1)
-                }
+    @ViewBuilder
+    private func resultCell(_ record: MovieRecord, library: Library, ids: [String]) -> some View {
+        let source = "search-\(record.id)"
+        let match = library.poster(for: record)
+        let route = DetailRoute(recordID: record.id, sourceID: source, scope: .list(ids))
+        switch layout {
+        case .wall:
+            NavigationLink(value: route) {
+                PosterTile(record: record, match: match, zoom: zoom, sourceID: source)
             }
+            .buttonStyle(.plain)
+        case .tickets:
+            let cardHeight: CGFloat = wide ? 196 : 180
+            NavigationLink(value: route) {
+                TicketCard(record: record, match: match, ordinal: library.ordinal(of: record.id), height: cardHeight)
+            }
+            .buttonStyle(.plain)
+            .zoomSource(source, in: zoom)
         }
-        .padding(.vertical, 2)
-    }
-
-    private var place: String {
-        [record.cinema, record.hall, record.format].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
