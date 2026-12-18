@@ -24,18 +24,21 @@ struct MovieDetailPager: View {
         let library = store.library
         let ids = frozenIDs ?? scopeIDs(library)
         let record = current.flatMap { library.record(id: $0) }
-        ScrollView(.horizontal) {
-            LazyHStack(spacing: 0) {
-                ForEach(ids, id: \.self) { id in
-                    MovieDetailView(recordID: id) { pendingDelete = $0 }
-                        .containerRelativeFrame(.horizontal)
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 0) {
+                    ForEach(ids, id: \.self) { id in
+                        MovieDetailView(recordID: id) { pendingDelete = $0 }
+                            .containerRelativeFrame(.horizontal)
+                    }
                 }
+                .scrollTargetLayout()
             }
-            .scrollTargetLayout()
+            .scrollTargetBehavior(.paging)
+            .scrollIndicators(.hidden)
+            .scrollPosition(id: $current)
+            .modifier(KeepsPageAligned(current: current, proxy: proxy))
         }
-        .scrollTargetBehavior(.paging)
-        .scrollIndicators(.hidden)
-        .scrollPosition(id: $current)
         .hidesTopScrollEdgeEffect()
         // 相邻那页不从两侧安全区（Duo 右边的状态栏一列、横屏时的刘海两侧）露出来
         .clipShape(HorizontalClip())
@@ -212,6 +215,41 @@ private extension View {
             self
         }
     }
+}
+
+/// 排版一变，就把翻页对齐回 current 那一页。
+/// 详情页推进来时，第一次排版还没算上安全区（Duo 右边状态栏那一列），初始页按这个宽度定好；紧接着页宽缩回去，
+/// 系统重算滚动偏移时对不上页了（实测差的正好是那一列的宽度），分页也不会自己吸回整页。scrollPosition 的绑定
+/// 却还记着点进来那页，于是页码对、内容错。开合、转屏改页宽时也是同一回事。
+/// 页宽或内容总宽一变，说明刚重新排过版；手指按着、惯性还在走的时候不动，免得和滑动抢
+private struct KeepsPageAligned: ViewModifier {
+    let current: String?
+    let proxy: ScrollViewProxy
+
+    @State private var idle = true
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+                .onScrollPhaseChange { _, phase in
+                    idle = phase == .idle
+                }
+                .onScrollGeometryChange(for: PagerLayout.self) { geometry in
+                    PagerLayout(pageWidth: geometry.containerSize.width, contentWidth: geometry.contentSize.width)
+                } action: { _, _ in
+                    guard idle, let current else { return }
+                    proxy.scrollTo(current, anchor: .leading)
+                }
+        } else {
+            // iOS 17 读不到滚动几何和滚动阶段，保持原样
+            content
+        }
+    }
+}
+
+private struct PagerLayout: Equatable {
+    var pageWidth: CGFloat
+    var contentWidth: CGFloat
 }
 
 /// 只在左右方向裁切；上下放开，页面内容照常滑到导航栏底下
