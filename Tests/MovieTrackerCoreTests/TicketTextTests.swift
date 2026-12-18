@@ -85,6 +85,24 @@ private func day(_ year: Int, _ month: Int, _ day: Int) -> Date {
     #expect(cinity.special == "CINITY")
 }
 
+@Test func ocrSpecialScienceAndFilmFormats() {
+    let imaxFilm = TicketText.parse("奥本海默 2024年1月1日 某影城 IMAX 70mm 胶片", lines: [])
+    #expect(imaxFilm.format == "IMAX 70mm 胶片")
+    #expect(imaxFilm.special == "IMAX GT 胶片")
+
+    let imaxDome = TicketText.parse("宇宙探秘 2024年1月1日 科技馆 IMAX 球幕 2D", lines: [])
+    #expect(imaxDome.format == "IMAX 2D")
+    #expect(imaxDome.special == "IMAX 球幕")
+
+    let dome = TicketText.parse("穹顶星空 2024年1月1日 天文馆 球幕影院 2D", lines: [])
+    #expect(dome.format == "球幕 2D")
+    #expect(dome.special == "球幕影院")
+
+    let film35 = TicketText.parse("花样年华 2024年1月1日 资料馆 35mm 胶片", lines: [])
+    #expect(film35.format == "35mm 胶片")
+    #expect(film35.special == nil)
+}
+
 @Test func ocrEventKeywordsGoToNote() {
     let note = TicketText.parse("某片 2026年1月1日 某影城 超前点映场 主创路演", lines: []).note ?? ""
     #expect(note.contains("点映"))

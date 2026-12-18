@@ -7,9 +7,8 @@ import MovieTrackerCore
 /// 现有的图都来自 Wikimedia Commons，标为 PD-textlogo（文字 Logo，不受版权保护，但仍是各家的商标）。
 /// 下载后去掉了编辑器元数据、改成不带单位的尺寸，IMAX 去掉了 ®：
 /// - format-imax：File:IMAX.svg
-/// - format-dolby-cinema：File:Dolby_Cinema_2021_logo.svg
-/// - format-dolby-vision：File:Dolby_Vision_2021_logo.svg
-/// - format-dolby-atmos：File:Dolby_Atmos_(logo).svg
+/// - format-dolby-cinema / vision / atmos：2019+ 扁平横向 SVG（2019.11.15 起启用）
+/// - format-dolby-cinema-legacy / vision-legacy / atmos-legacy：2007–2019 方框双 D 横向标（去 ™/®）
 /// - format-4dx：File:4DX_2019_logo.svg
 /// - format-screenx：File:SCREENX_Logo_(2024).svg
 /// - format-cinity / cled / cgs / mx4d / dtsx / onyx / luxe / cinity-led / dolby-vision-atmos：
@@ -54,13 +53,33 @@ extension FilmFormat {
 }
 
 extension SpecialHall {
-    /// 标签上 Logo 后面的字：「GT」；杜比影院这样只有品牌的留空，不再追加「厅」字
+    /// 标签上 Logo 后面的字：「GT 激光」「商业激光」「GT 胶片」；杜比影院这样只有品牌的留空，不再追加「厅」字
     var caption: String {
-        variant ?? ""
+        guard let variant, !variant.isEmpty else { return "" }
+        guard brand == .imax else { return variant }
+        return Self.imaxDisplayVariant(variant)
     }
 
     var spokenText: String {
-        [brand?.spokenName, variant, "厅"].compactMap { $0 }.joined(separator: " ")
+        let label = caption.isEmpty ? nil : caption
+        return [brand?.spokenName, label, "厅"].compactMap { $0 }.joined(separator: " ")
+    }
+
+    /// 底层仍保存 IMAX Xenon / COLA / XT / GT（与网页版兼容），展示层映射为更直观的中文名称
+    private static func imaxDisplayVariant(_ raw: String) -> String {
+        let key = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        switch key {
+        case "xenon": return "氙灯"
+        case "cola", "commercial laser": return "商业激光"
+        case "xt": return "XT 激光"
+        case "gt": return "GT 激光"
+        case "laser": return "激光"
+        case "gt 胶片", "gt film", "gt 70mm", "gt 15/70", "15/70": return "GT 胶片"
+        case "70mm": return "70mm 胶片"
+        case "胶片", "film": return "胶片"
+        case "dome", "omnimax", "球幕": return "球幕"
+        default: return raw
+        }
     }
 }
 
@@ -71,19 +90,18 @@ extension FormatBrand {
     /// 让单行字标与旁边的 2D / GT 等高，双行杜比标紧凑居中不显得突兀
     fileprivate var artScale: CGFloat {
         switch self {
-        case .dolbyCinema, .dolbyVision: 1.48
-        case .dolbyVisionAtmos: 1.56
-        case .dolbyAtmos: 0.95
-        case .imax: 0.90
-        case .screenX: 0.86
-        case .fourDX: 1.05
-        case .dtsX: 1.20
-        case .cinity: 0.92
-        case .cled: 1.20
-        case .cgs: 1.06
-        case .mx4d: 1.12
-        case .onyx: 1.10
-        case .luxe: 1.18
+        case .dolbyCinema, .dolbyVision, .dolbyAtmos: 1.12
+        case .dolbyVisionAtmos: 1.58
+        case .imax: 0.94
+        case .screenX: 0.90
+        case .fourDX: 1.08
+        case .dtsX: 1.22
+        case .cinity: 0.96
+        case .cled: 1.22
+        case .cgs: 1.10
+        case .mx4d: 1.15
+        case .onyx: 1.14
+        case .luxe: 1.20
         }
     }
 }
@@ -93,13 +111,21 @@ struct FormatLogo: View {
     let brand: FormatBrand
     /// 大致的字高
     var height: CGFloat = 11
+    /// 可选观影日期（杜比按 2019.11.15 自动切换新老横向标）
+    var date: String? = nil
     /// 可选覆盖资源名（例如 CINITY + LED 组合显示为 format-cinity-led）
     var assetOverride: String? = nil
 
     var body: some View {
-        let name = assetOverride ?? brand.logoName
+        let name = assetOverride ?? formatLogoName(brand, on: date)
         if let image = BrandArt.image(name) {
-            let scale = assetOverride == "format-cinity-led" ? 1.24 : brand.artScale
+            let scale: CGFloat = if assetOverride == "format-cinity-led" {
+                1.24
+            } else if name.hasSuffix("-legacy") {
+                1.00
+            } else {
+                brand.artScale
+            }
             Image(uiImage: image)
                 .renderingMode(.template)
                 .resizable()
@@ -199,6 +225,7 @@ struct FormatTags: View {
 
     private enum Item: Hashable {
         case film(FormatBrand?, String, UInt32)
+        case dimension(String)
         case sound(FormatBrand)
         case hall(FormatBrand?, String, UInt32)
     }
@@ -221,13 +248,13 @@ struct FormatTags: View {
         let film = record.formatTag
         var items: [Item] = []
 
-        // 杜比影院系列且制式至少为杜比视界时，在摘要卡片上用影厅 Logo 加 2D/3D 替代制式标签，避免重复；
-        // 普通 2D/3D 拷贝则走默认逻辑，不把普通拷贝显示成杜比影院制式
+        // 杜比影院系列且制式至少为杜比视界时，用影厅 Logo 替代制式 Logo，并把 2D/3D 拆成独立徽章
         if let hall = activeDolbyHall, let hallBrand = hall.brand {
-            let caption = [film.dimension, brief ? nil : hall.variant]
-                .compactMap { $0 }
-                .joined(separator: " · ")
-            items.append(.hall(hallBrand, caption, hall.colorHex))
+            let hallCaption = brief ? "" : hall.caption
+            items.append(.hall(hallBrand, hallCaption, hall.colorHex))
+            if let dim = film.dimension {
+                items.append(.dimension(dim))
+            }
             if parts.contains(.sound) {
                 let extraSounds = hallBrand == .dolbyVision
                     ? film.sound
@@ -240,8 +267,18 @@ struct FormatTags: View {
         for part in parts {
             switch part {
             case .film where film.brand != nil || !film.caption.isEmpty:
-                let caption = brief && film.brand != nil ? film.dimension ?? "" : film.caption
-                items.append(.film(film.brand, caption, film.colorHex))
+                if let brand = film.brand {
+                    // 有品牌 Logo 时把 2D/3D 拆成独立卡片，避免 Logo 与字号互相妥协
+                    let extra = brief ? "" : (film.extra ?? "")
+                    items.append(.film(brand, extra, film.colorHex))
+                    if let dim = film.dimension {
+                        items.append(.dimension(dim))
+                    }
+                } else if let dim = film.dimension, film.extra == nil {
+                    items.append(.dimension(dim))
+                } else {
+                    items.append(.film(nil, film.caption, film.colorHex))
+                }
             case .sound:
                 // 影厅本身已经是同一个声音品牌（如杜比全景声厅 / DTS:X 厅）且两栏同时显示时，避免画两个相同 Logo
                 let skipHallSound = parts.contains(.hall) ? record.hallTag?.brand : nil
@@ -288,7 +325,7 @@ struct FormatTags: View {
     }
 
     var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 5) {
             ForEach(items, id: \.self) { item in
                 chip(item)
                     .fixedSize(horizontal: !compressible, vertical: true)
@@ -302,16 +339,26 @@ struct FormatTags: View {
     private func chip(_ item: Item) -> some View {
         switch item {
         case .film(let brand, let caption, let color), .hall(let brand, let caption, let color):
-            capsule(color: color) { BrandLabel(brand: brand, text: caption, fontSize: fontSize) }
+            capsule(color: color) { BrandLabel(brand: brand, text: caption, fontSize: fontSize, date: record.date) }
+        case .dimension(let dim):
+            capsule(color: formatBrandColor(dim == "3D" ? "普通 3D" : "普通 2D"), horizontalPadding: fontSize * 0.56) {
+                Text(verbatim: dim)
+                    .font(.system(size: fontSize * 0.94, weight: .semibold))
+                    .monospacedDigit()
+            }
         case .sound(let brand):
-            capsule(color: brand.colorHex) { FormatLogo(brand: brand, height: fontSize * 0.8) }
+            capsule(color: brand.colorHex) { FormatLogo(brand: brand, height: fontSize * 0.8, date: record.date) }
         }
     }
 
-    private func capsule(color: UInt32, @ViewBuilder content: () -> some View) -> some View {
+    private func capsule(
+        color: UInt32,
+        horizontalPadding: CGFloat? = nil,
+        @ViewBuilder content: () -> some View
+    ) -> some View {
         content()
             .lineLimit(1)
-            .padding(.horizontal, fontSize * 0.68)
+            .padding(.horizontal, horizontalPadding ?? fontSize * 0.68)
             .frame(minHeight: fontSize * 1.95)
             .modifier(TagLook(look: look, color: brandTint(color)))
     }
@@ -322,6 +369,7 @@ struct BrandLabel: View {
     let brand: FormatBrand?
     let text: String
     var fontSize: CGFloat = 12
+    var date: String? = nil
 
     /// 若为 CINITY + LED，自动切换为官方 CINITY LED 组合标并去掉重复的 "LED"
     private var resolved: (assetOverride: String?, text: String) {
@@ -340,7 +388,7 @@ struct BrandLabel: View {
     var body: some View {
         let r = resolved
         HStack(alignment: .center, spacing: fontSize * 0.42) {
-            if let brand { FormatLogo(brand: brand, height: fontSize * 0.8, assetOverride: r.assetOverride) }
+            if let brand { FormatLogo(brand: brand, height: fontSize * 0.8, date: date, assetOverride: r.assetOverride) }
             if !r.text.isEmpty {
                 Text(verbatim: r.text)
                     .font(.system(size: brand == nil ? fontSize : fontSize * 0.94, weight: .semibold))

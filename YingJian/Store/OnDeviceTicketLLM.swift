@@ -79,7 +79,7 @@ private struct ExtractedTicketFields {
     @Guide(description: "币种代码：CNY、HKD、MOP、TWD、USD、EUR、JPY、KRW，默认 CNY")
     var currency: String
 
-    @Guide(description: "特效厅标签（如 IMAX GT、IMAX 激光、杜比视界·全景声厅、杜比全景声厅、CINITY LED、CINITY、中国巨幕、4DX、ScreenX）；普通厅留空字符串")
+    @Guide(description: "特效厅标签（如 IMAX GT、IMAX GT 胶片、IMAX COLA、IMAX 球幕、杜比视界·全景声厅、杜比全景声厅、CINITY LED、CINITY、中国巨幕、4DX、ScreenX、球幕影院、飞行影院）；普通厅留空字符串")
     var special: String
 
     @Guide(description: "影院所在城市名，不带市字（如 深圳、北京）；看不出留空字符串")

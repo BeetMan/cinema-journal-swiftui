@@ -13,13 +13,17 @@ public let formatOptions = [
     "4DX 2D", "4DX 3D",
     "MX4D 2D", "MX4D 3D",
     "ScreenX",
+    "IMAX 70mm 胶片",
+    "70mm 胶片", "35mm 胶片", "16mm 胶片",
+    "球幕 2D", "球幕 3D",
 ]
 
 /// 特效厅标注可选列表，也可手动输入其他值；普通场次留空
 public let specialHallOptions = [
-    "IMAX Xenon", "IMAX COLA", "IMAX XT", "IMAX GT",
+    "IMAX Xenon", "IMAX COLA", "IMAX XT", "IMAX GT", "IMAX GT 胶片", "IMAX 球幕",
     "杜比影院", "杜比视界·全景声厅", "杜比全景声厅", "CINITY", "CINITY LED",
     "中国巨幕 CGS", "LUXE 巨幕", "Onyx LED", "4DX", "MX4D", "ScreenX",
+    "球幕影院", "天象厅", "360° 环幕", "飞行影院", "4D 动感",
 ]
 
 public let currencyNames: [String: String] = [

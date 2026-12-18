@@ -182,14 +182,14 @@ struct RecordFormView: View {
                     .listRowBackground(Palette.surface)
 
                     Section {
-                        row("制式", text: $format, prompt: "选择或手动输入", field: .format, next: .special,
-                            suggestions: formatOptions, showsSelection: true)
-                        row("特效", text: $special, prompt: "普通厅留空", field: .special, next: .price,
+                        row("特效厅", text: $special, prompt: "普通厅留空", field: .special, next: .format,
                             suggestions: [Self.ordinaryHall] + specialHallOptions, showsSelection: true)
+                        row("制式", text: $format, prompt: "选择或手动输入", field: .format, next: .price,
+                            suggestions: formatOptions, showsSelection: true)
                     } header: {
-                        Text("制式与特效厅")
+                        Text("特效厅与制式")
                     } footer: {
-                        Text("制式填拷贝的版本，如 IMAX 2D、杜比影院 3D；特效填放映的特效厅，如 IMAX GT、杜比影院。在特效厅看普通拷贝时，制式填 2D，特效照填")
+                        Text("特效厅填放映的厅型，如 IMAX GT、杜比影院；制式填拷贝的版本，如 IMAX 2D、杜比视界 3D。在特效厅看普通拷贝时，特效厅照填，制式填 2D")
                     }
                     .listRowBackground(Palette.surface)
 
@@ -337,7 +337,7 @@ struct RecordFormView: View {
     private func label(_ text: String, _ field: Field? = nil) -> some View {
         Text(text)
             .foregroundStyle(Palette.muted)
-            .frame(width: 36, alignment: .leading)
+            .frame(width: 54, alignment: .leading)
             .overlay(alignment: .topTrailing) {
                 if let field { markView(field).offset(x: 6, y: -2) }
             }

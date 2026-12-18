@@ -42,8 +42,13 @@ import Testing
 
 @Test func hallColorsFollowTheStatistics() {
     #expect(specialHall("IMAX GT")?.colorHex == formatBrandColor("激光 IMAX"))
+    #expect(specialHall("IMAX GT 胶片")?.colorHex == formatBrandColor("IMAX（胶片）"))
+    #expect(specialHall("IMAX 球幕")?.colorHex == formatBrandColor("IMAX（球幕）"))
     #expect(specialHall("IMAX COLA")?.colorHex == formatBrandColor("激光 IMAX"))
     #expect(specialHall("IMAX Xenon")?.colorHex == formatBrandColor("IMAX（氙灯）"))
+    #expect(specialHall("球幕影院")?.colorHex == formatBrandColor("球幕"))
+    #expect(filmFormat("35mm 胶片").colorHex == formatBrandColor("胶片"))
+    #expect(filmFormat("IMAX 70mm 胶片").colorHex == formatBrandColor("IMAX（胶片）"))
     #expect(specialHall("杜比影院")?.colorHex == formatBrandColor("杜比视界"))
 }
 
@@ -74,4 +79,16 @@ import Testing
     #expect(filmFormat("杜比视界+全景声 2D") == FilmFormat(brand: .dolbyVisionAtmos, dimension: "2D"))
     #expect(FormatBrand.dolbyVisionAtmos.logoName == "format-dolby-vision-atmos")
     #expect(FormatBrand.cled.logoName == "format-cled")
+}
+
+@Test func dolbyFormatLogoSwitchesByRebrandDate() {
+    #expect(formatLogoName(.dolbyCinema, on: "2019.11.14") == "format-dolby-cinema-legacy")
+    #expect(formatLogoName(.dolbyVision, on: "2019-11-14") == "format-dolby-vision-legacy")
+    #expect(formatLogoName(.dolbyAtmos, on: "2018.06.01") == "format-dolby-atmos-legacy")
+    #expect(formatLogoName(.dolbyCinema, on: "2019.11.15") == "format-dolby-cinema")
+    #expect(formatLogoName(.dolbyVision, on: "2020.01.01") == "format-dolby-vision")
+    #expect(formatLogoName(.dolbyAtmos, on: "2019.11.15") == "format-dolby-atmos")
+    #expect(formatLogoName(.dolbyCinema, on: nil) == "format-dolby-cinema")
+    #expect(formatLogoName(.dolbyCinema, on: "") == "format-dolby-cinema")
+    #expect(formatLogoName(.dolbyVisionAtmos, on: "2018.01.01") == "format-dolby-vision-atmos")
 }

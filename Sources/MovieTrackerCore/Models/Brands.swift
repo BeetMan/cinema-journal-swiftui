@@ -82,6 +82,25 @@ public enum FormatBrand: String, CaseIterable, Sendable {
     }
 }
 
+/// 杜比官方正式启用 2019 扁平横向 VI 系统的日期节点（2019-09-25 首次亮相，2019-11-15 官方正式启用）
+public let dolbyRebrandDate = "2019.11.15"
+
+/// 制式品牌在 Assets 里的 Logo 名；杜比 Cinema / Vision / Atmos 按观影日期区分 2019 改版前后
+public func formatLogoName(_ brand: FormatBrand, on date: String? = nil) -> String {
+    if let raw = date?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty {
+        let normalized = normalizeDate(raw.replacingOccurrences(of: "-", with: "."))
+        if normalized < dolbyRebrandDate {
+            switch brand {
+            case .dolbyCinema: return "format-dolby-cinema-legacy"
+            case .dolbyVision: return "format-dolby-vision-legacy"
+            case .dolbyAtmos: return "format-dolby-atmos-legacy"
+            default: break
+            }
+        }
+    }
+    return brand.logoName
+}
+
 /// 拷贝和特效厅的品牌，写了几个时取前面的：杜比影院本来就含杜比视界
 private let screenBrands: [FormatBrand] = [
     .dolbyVisionAtmos, .dolbyCinema, .cinity, .cled, .imax, .cgs, .onyx, .mx4d, .fourDX, .screenX, .luxe, .dolbyVision,
@@ -135,9 +154,23 @@ public struct FilmFormat: Equatable, Sendable {
     /// 跟在 Logo 后面的小字：2D · 其他
     public var caption: String { [dimension, extra].compactMap { $0 }.joined(separator: " · ") }
 
-    /// 标签颜色：品牌色；普通拷贝是灰色
+    /// 标签颜色：品牌色；区分 IMAX 胶片 / 球幕 / 激光与传统胶片、科教格式
     public var colorHex: UInt32 {
-        brand?.colorHex ?? formatBrandColor(dimension == "3D" ? "普通 3D" : "普通 2D")
+        if let brand {
+            if brand == .imax, let extra {
+                if extra.containsAny(["胶片", "film", "70mm", "15/70"]) { return formatBrandColor("IMAX（胶片）") }
+                if extra.containsAny(["球幕", "dome", "omnimax"]) { return formatBrandColor("IMAX（球幕）") }
+                if extra.containsAny(["激光", "laser", "cola", "xt", "gt"]) { return formatBrandColor("激光 IMAX") }
+            }
+            return brand.colorHex
+        }
+        if let extra {
+            if extra.containsAny(["球幕", "天象", "dome", "planetarium"]) { return formatBrandColor("球幕") }
+            if extra.containsAny(["飞行", "环幕", "弧幕", "穹幕"]) { return formatBrandColor("环幕 / 飞行") }
+            if extra.containsAny(["动感", "4d"]) { return formatBrandColor("4D 动感") }
+            if extra.containsAny(["胶片", "film", "70mm", "35mm", "16mm"]) { return formatBrandColor("胶片") }
+        }
+        return formatBrandColor(dimension == "3D" ? "普通 3D" : "普通 2D")
     }
 }
 
@@ -152,14 +185,29 @@ public struct SpecialHall: Equatable, Sendable {
         self.variant = variant
     }
 
-    /// 标签颜色：激光 IMAX 和氙灯 IMAX 分开，和统计一致
+    /// 标签颜色：IMAX 胶片 / 球幕 / 激光 / 氙灯与科教、胶片格式分开，和统计一致
     public var colorHex: UInt32 {
-        guard let brand else { return formatBrandColor("") }
-        if brand == .imax, let variant,
-           ["激光", "laser", "cola", "xt", "gt"].contains(where: { variant.range(of: $0, options: .caseInsensitive) != nil }) {
-            return formatBrandColor("激光 IMAX")
+        guard let brand else {
+            if let variant {
+                if variant.containsAny(["球幕", "天象", "dome", "planetarium"]) { return formatBrandColor("球幕") }
+                if variant.containsAny(["飞行", "环幕", "弧幕", "穹幕"]) { return formatBrandColor("环幕 / 飞行") }
+                if variant.containsAny(["动感", "4d"]) { return formatBrandColor("4D 动感") }
+                if variant.containsAny(["胶片", "film", "70mm", "35mm", "16mm"]) { return formatBrandColor("胶片") }
+            }
+            return formatBrandColor("")
+        }
+        if brand == .imax, let variant {
+            if variant.containsAny(["胶片", "film", "70mm", "15/70"]) { return formatBrandColor("IMAX（胶片）") }
+            if variant.containsAny(["球幕", "dome", "omnimax"]) { return formatBrandColor("IMAX（球幕）") }
+            if variant.containsAny(["激光", "laser", "cola", "xt", "gt"]) { return formatBrandColor("激光 IMAX") }
         }
         return brand.colorHex
+    }
+}
+
+private extension String {
+    func containsAny(_ needles: [String]) -> Bool {
+        needles.contains { range(of: $0, options: .caseInsensitive) != nil }
     }
 }
 

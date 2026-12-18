@@ -95,7 +95,7 @@ public enum TicketText {
 
         // 影厅：x号厅 / IMAX厅 / 杜比影院厅 / House 3
         if let m = text.firstMatch(
-            "((?:\\d{1,2}号)?[A-Za-z\\u4e00-\\u9fa5+·]{0,12}?(?:激光|巨幕|杜比|全景声|IMAX|CINITY|LED|DTS)?厅)"
+            "((?:\\d{1,2}号)?[A-Za-z\\u4e00-\\u9fa5+·]{0,12}?(?:激光|巨幕|杜比|全景声|IMAX|CINITY|LED|DTS|球幕|天象|环幕|飞行)?厅)"
         ), !m[1].matches("影城|影院") {
             draft.hall = m[1]
         } else if let m = text.firstMatch("House\\s*\\d+", caseInsensitive: true) {
@@ -174,10 +174,25 @@ public enum TicketText {
         if text.matches("LUXE", caseInsensitive: true) { return (dimension, "LUXE 巨幕") }
         if text.matches("ScreenX", caseInsensitive: true) { return ("ScreenX", "ScreenX") }
         if text.matches("Onyx", caseInsensitive: true) { return (dimension, "Onyx LED") }
-        if text.matches("IMAX", caseInsensitive: true) { return ("IMAX \(dimension)", nil) }
+        if text.matches("IMAX", caseInsensitive: true) {
+            if text.matches("胶片|15/70|70\\s*mm", caseInsensitive: true) {
+                return ("IMAX 70mm 胶片", "IMAX GT 胶片")
+            }
+            if text.matches("球幕|OMNIMAX|Dome", caseInsensitive: true) {
+                return ("IMAX \(dimension)", "IMAX 球幕")
+            }
+            return ("IMAX \(dimension)", nil)
+        }
         if text.matches("杜比全景声|全景声|Dolby\\s*Atmos", caseInsensitive: true) {
             return (dimension, "杜比全景声厅")
         }
+        if text.matches("球幕|Dome", caseInsensitive: true) { return ("球幕 \(dimension)", "球幕影院") }
+        if text.matches("天象") { return (dimension, "天象厅") }
+        if text.matches("飞行影院") { return (dimension, "飞行影院") }
+        if text.matches("环幕|弧幕|穹幕") { return (dimension, "360° 环幕") }
+        if text.matches("70\\s*mm", caseInsensitive: true) { return ("70mm 胶片", nil) }
+        if text.matches("35\\s*mm", caseInsensitive: true) { return ("35mm 胶片", nil) }
+        if text.matches("16\\s*mm", caseInsensitive: true) { return ("16mm 胶片", nil) }
         return (dimension, nil)
     }
 
