@@ -301,18 +301,8 @@ private struct FeaturedCard: View {
                     .foregroundStyle(.white.opacity(0.72))
                     .lineLimit(1)
                 if !record.formatTags.isEmpty {
-                    HStack(spacing: 6) {
-                        ForEach(record.formatTags, id: \.self) { tag in
-                            Text(tag)
-                                .font(.system(size: 11, weight: .semibold))
-                                .lineLimit(1)
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .foregroundStyle(.white.opacity(0.9))
-                                .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 1))
-                        }
-                    }
-                    .padding(.top, 2)
+                    FormatTags(record: record, fontSize: 11)
+                        .padding(.top, 2)
                 }
             }
             Spacer(minLength: 0)

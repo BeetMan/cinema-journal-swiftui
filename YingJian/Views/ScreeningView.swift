@@ -387,18 +387,8 @@ private struct ScreeningSlide: View {
                     .padding(.top, 5)
             }
             if !record.formatTags.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(record.formatTags, id: \.self) { tag in
-                        Text(tag)
-                            .font(.system(size: 13, weight: .semibold))
-                            .lineLimit(1)
-                            .padding(.horizontal, 9)
-                            .padding(.vertical, 4)
-                            .foregroundStyle(.white.opacity(0.92))
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 1))
-                    }
-                }
-                .padding(.top, 18)
+                FormatTags(record: record, fontSize: 13)
+                    .padding(.top, 18)
             }
             if let note = record.note, !note.isEmpty {
                 Text(note)
@@ -432,18 +422,8 @@ private struct ScreeningSlide: View {
                 .lineLimit(2)
                 .padding(.top, 12)
             if !record.formatTags.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(record.formatTags, id: \.self) { tag in
-                        Text(tag)
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .foregroundStyle(.white.opacity(0.92))
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 1))
-                    }
-                }
-                .padding(.top, 14)
+                FormatTags(record: record, fontSize: 12)
+                    .padding(.top, 14)
             }
         }
     }

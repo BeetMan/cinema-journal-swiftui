@@ -10,12 +10,53 @@ func chainColor(_ chain: String) -> Color {
     })
 }
 
-/// 院线徽标：圆角方块里写院线名的前两个字
+/// 院线徽标：有内置 Logo 用 Logo，没有就在圆角方块里写院线名的前两个字
 struct ChainBadge: View {
     let chain: String
     var size: CGFloat = 42
 
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
+    }
+
+    private var tile: LinearGradient {
+        LinearGradient(
+            colors: [chainColor(chain), chainColor(chain).opacity(0.75)],
+            startPoint: .topLeading, endPoint: .bottomTrailing
+        )
+    }
+
     var body: some View {
+        if let logo = chainLogo(chain) {
+            if logo.renderingMode == .alwaysTemplate {
+                // 单色 Logo：白色画在院线色的方块上
+                Image(uiImage: logo)
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(.white)
+                    .padding(size * 0.17)
+                    .frame(width: size, height: size)
+                    .background(tile, in: shape)
+                    .accessibilityHidden(true)
+            } else {
+                // 彩色 Logo：原样放在白底上，像 App 图标
+                Image(uiImage: logo)
+                    .resizable()
+                    .scaledToFit()
+                    .padding(size * 0.14)
+                    .frame(width: size, height: size)
+                    .background(Color.white, in: shape)
+                    .overlay(shape.strokeBorder(Palette.hairline, lineWidth: 1))
+                    .accessibilityHidden(true)
+            }
+        } else {
+            initials
+        }
+    }
+
+    @ViewBuilder
+    private var initials: some View {
         let mark = chain.isEmpty ? "?" : String(chain.prefix(chain.first?.isASCII == true ? 3 : 2))
         Text(mark)
             .font(.system(size: size * (mark.count > 2 ? 0.26 : 0.32), weight: .bold))
@@ -24,13 +65,7 @@ struct ChainBadge: View {
             .lineLimit(1)
             .padding(4)
             .frame(width: size, height: size)
-            .background(
-                LinearGradient(
-                    colors: [chainColor(chain), chainColor(chain).opacity(0.75)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing
-                ),
-                in: RoundedRectangle(cornerRadius: size * 0.26, style: .continuous)
-            )
+            .background(tile, in: shape)
             .accessibilityHidden(true)
     }
 }

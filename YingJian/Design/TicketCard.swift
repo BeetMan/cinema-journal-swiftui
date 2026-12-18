@@ -32,23 +32,6 @@ struct VerticalPerforation: View {
     }
 }
 
-/// 制式标签：品牌色描底的胶囊
-struct FormatChip: View {
-    let text: String
-    let color: Color
-    var size: CGFloat = 11
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: size, weight: .semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 7)
-            .padding(.vertical, 3)
-            .foregroundStyle(color)
-            .background(color.opacity(0.14), in: Capsule())
-    }
-}
-
 /// 票根卡片（大卡片布局）：左边海报，中间场次，打孔线右边是序号存根
 struct TicketCard: View {
     let record: MovieRecord
@@ -132,12 +115,16 @@ struct TicketCard: View {
                     .lineLimit(1)
                     .padding(.top, 3)
             }
-            // 放不下两个制式标签时只留第一个；一个加票价还放不下（窄屏上的「3D/杜比全景声」），
-            // 标签截断，不把卡片撑宽
+            // 放不下时先省声音格式、特效厅的型号（IMAX 厅），再只留制式：上面一行的影厅名
+            // 基本都写了特效厅（激光IMAX厅、杜比影院），制式（2D 还是 IMAX 2D）别处看不到。
+            // 最后截断，不把卡片撑宽
             ViewThatFits(in: .horizontal) {
-                tagRow(record.formatTags)
-                tagRow(Array(record.formatTags.prefix(1)))
-                tagRow(Array(record.formatTags.prefix(1)), chipsFixed: false)
+                tagRow()
+                tagRow(parts: [.film, .hall])
+                tagRow(parts: [.film, .hall], brief: true)
+                tagRow(single: true)
+                tagRow(single: true, brief: true)
+                tagRow(single: true, brief: true, compressible: true)
             }
             .padding(.top, 10)
         }
@@ -150,12 +137,13 @@ struct TicketCard: View {
             .fixedSize()
     }
 
-    private func tagRow(_ tags: [String], chipsFixed: Bool = true) -> some View {
+    private func tagRow(
+        parts: [FormatTags.Part] = [.film, .sound, .hall],
+        single: Bool = false, brief: Bool = false, compressible: Bool = false
+    ) -> some View {
         HStack(spacing: 6) {
-            ForEach(tags, id: \.self) { tag in
-                FormatChip(text: tag, color: record.brandColor)
-                    .fixedSize(horizontal: chipsFixed, vertical: true)
-            }
+            FormatTags(record: record, look: .tinted, fontSize: 11, parts: parts,
+                       single: single, brief: brief, compressible: compressible)
             Spacer(minLength: 4)
             if record.price != nil {
                 Text(verbatim: formatPrice(record.price, currency: record.currency))

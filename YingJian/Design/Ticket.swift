@@ -114,7 +114,7 @@ struct TicketStub: View {
             field("日期", RecordDate.full(record.date), mono: true)
             field("影院", record.cinema.isEmpty ? "—" : record.cinema, secondary: record.region)
             HStack(alignment: .top, spacing: 16) {
-                field("影厅", record.hall.isEmpty ? "—" : record.hall)
+                hallField
                 field("座位", record.seat.isEmpty ? "—" : record.seat)
             }
             HStack(alignment: .top, spacing: 16) {
@@ -131,23 +131,30 @@ struct TicketStub: View {
         }
     }
 
+    /// 影厅：厅名，下面是特效厅的标签（和制式分开：特效厅也可能放普通拷贝）
+    private var hallField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("影厅").eyebrow()
+            if !record.hall.isEmpty || record.hallTag == nil {
+                Text(record.hall.isEmpty ? "—" : record.hall)
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Palette.ink)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if record.hallTag != nil {
+                FormatTags(record: record, look: .tinted, fontSize: 12, parts: [.hall])
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 制式：拷贝的版本和声音格式
     @ViewBuilder
     private var formatTags: some View {
-        let tags = record.formatTags
-        if tags.isEmpty {
+        if record.formatTag.isEmpty {
             Text("—").font(.system(size: 15, weight: .medium)).foregroundStyle(Palette.ink)
         } else {
-            HStack(spacing: 6) {
-                ForEach(tags, id: \.self) { tag in
-                    Text(tag)
-                        .font(.system(size: 12, weight: .semibold))
-                        .lineLimit(1)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .foregroundStyle(record.brandColor)
-                        .background(record.brandColor.opacity(0.14), in: Capsule())
-                }
-            }
+            FormatTags(record: record, look: .tinted, fontSize: 12, parts: [.film, .sound])
         }
     }
 

@@ -87,13 +87,7 @@ extension MovieRecord {
     var category: String { formatCategory(format: format, special: special) }
 
     /// 制式品牌色；浅色模式下压暗，米白底上才看得清
-    var brandColor: Color {
-        let hex = formatBrandColor(category)
-        return Color(uiColor: UIColor { traits in
-            let color = UIColor(hex: hex)
-            return traits.userInterfaceStyle == .dark ? color : color.darkened(by: 0.38)
-        })
-    }
+    var brandColor: Color { brandTint(formatBrandColor(category)) }
 
     /// 海报墙上的短制式名
     var shortFormat: String {

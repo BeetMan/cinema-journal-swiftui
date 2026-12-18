@@ -1,0 +1,187 @@
+import Foundation
+
+/// 特效厅、制式和声音格式的品牌：界面上用它们的 Logo
+public enum FormatBrand: String, CaseIterable, Sendable {
+    case imax, dolbyCinema, dolbyVision, dolbyAtmos, cinity, onyx, cgs, dtsX, fourDX, screenX, mx4d, luxe
+
+    /// Logo 图片在 Assets 里的名字
+    public var logoName: String {
+        switch self {
+        case .imax: "format-imax"
+        case .dolbyCinema: "format-dolby-cinema"
+        case .dolbyVision: "format-dolby-vision"
+        case .dolbyAtmos: "format-dolby-atmos"
+        case .cinity: "format-cinity"
+        case .onyx: "format-onyx"
+        case .cgs: "format-cgs"
+        case .dtsX: "format-dtsx"
+        case .fourDX: "format-4dx"
+        case .screenX: "format-screenx"
+        case .mx4d: "format-mx4d"
+        case .luxe: "format-luxe"
+        }
+    }
+
+    /// 没有 Logo 图时写的字
+    public var wordmark: String {
+        switch self {
+        case .imax: "IMAX"
+        case .dolbyCinema: "Dolby Cinema"
+        case .dolbyVision: "Dolby Vision"
+        case .dolbyAtmos: "Dolby Atmos"
+        case .cinity: "CINITY"
+        case .onyx: "ONYX"
+        case .cgs: "中国巨幕"
+        case .dtsX: "DTS:X"
+        case .fourDX: "4DX"
+        case .screenX: "ScreenX"
+        case .mx4d: "MX4D"
+        case .luxe: "LUXE"
+        }
+    }
+
+    /// 读屏念的名字
+    public var spokenName: String {
+        switch self {
+        case .dolbyCinema: "杜比影院"
+        case .dolbyVision: "杜比视界"
+        case .dolbyAtmos: "杜比全景声"
+        default: wordmark
+        }
+    }
+
+    /// 认这个品牌的字眼，不分大小写；长的写在前面，先删长的
+    var words: [String] {
+        switch self {
+        case .imax: ["imax"]
+        case .dolbyCinema: ["杜比影院", "dolby cinema"]
+        case .dolbyVision: ["杜比视界", "dolby vision"]
+        case .dolbyAtmos: ["杜比全景声", "dolby atmos", "atmos"]
+        case .cinity: ["cinity"]
+        case .onyx: ["onyx"]
+        case .cgs: ["中国巨幕", "cgs"]
+        case .dtsX: ["dts:x", "dts-x", "dtsx"]
+        case .fourDX: ["4dx"]
+        case .screenX: ["screenx"]
+        case .mx4d: ["mx4d"]
+        case .luxe: ["luxe 巨幕", "luxe巨幕", "luxe"]
+        }
+    }
+}
+
+/// 拷贝和特效厅的品牌，写了几个时取前面的：杜比影院本来就含杜比视界
+private let screenBrands: [FormatBrand] = [
+    .dolbyCinema, .cinity, .imax, .cgs, .onyx, .mx4d, .fourDX, .screenX, .luxe, .dolbyVision,
+]
+private let soundBrands: [FormatBrand] = [.dolbyAtmos, .dtsX]
+
+extension FormatBrand {
+    /// 标签用的品牌色（0xRRGGBB），和统计里制式类别的颜色一致
+    public var colorHex: UInt32 {
+        let category: String = switch self {
+        case .imax: "IMAX（氙灯）"
+        case .dolbyCinema, .dolbyVision, .dolbyAtmos: "杜比视界"
+        case .cinity: "CINITY"
+        case .cgs: "中国巨幕"
+        case .luxe: "LUXE 巨幕"
+        case .onyx: "Onyx LED"
+        case .fourDX: "4DX"
+        case .mx4d: "MX4D"
+        case .screenX: "ScreenX"
+        case .dtsX: ""
+        }
+        return formatBrandColor(category)
+    }
+
+    fileprivate func isMentioned(in text: String) -> Bool {
+        words.contains { text.range(of: $0, options: .caseInsensitive) != nil }
+    }
+}
+
+/// 影片制式：拷贝是什么版本。IMAX 2D、杜比影院 3D、CINITY 2D、2D/杜比全景声……
+/// 和特效厅分开看：在 IMAX 厅放普通 2D 拷贝时，制式只是 2D
+public struct FilmFormat: Equatable, Sendable {
+    /// 拷贝的品牌；普通拷贝为 nil
+    public var brand: FormatBrand?
+    /// 2D / 3D
+    public var dimension: String?
+    /// 声音格式（杜比影院版本自带全景声，不另列）
+    public var sound: [FormatBrand]
+    /// 认不出的字，原样留着
+    public var extra: String?
+
+    public init(brand: FormatBrand? = nil, dimension: String? = nil, sound: [FormatBrand] = [], extra: String? = nil) {
+        self.brand = brand
+        self.dimension = dimension
+        self.sound = sound
+        self.extra = extra
+    }
+
+    public var isEmpty: Bool { brand == nil && dimension == nil && sound.isEmpty && extra == nil }
+
+    /// 跟在 Logo 后面的小字：2D · 其他
+    public var caption: String { [dimension, extra].compactMap { $0 }.joined(separator: " · ") }
+
+    /// 标签颜色：品牌色；普通拷贝是灰色
+    public var colorHex: UInt32 {
+        brand?.colorHex ?? formatBrandColor(dimension == "3D" ? "普通 3D" : "普通 2D")
+    }
+}
+
+/// 特效厅：在什么厅放的。IMAX GT、杜比影院、CINITY LED、ONYX LED……
+public struct SpecialHall: Equatable, Sendable {
+    public var brand: FormatBrand?
+    /// 品牌以外的字：GT、XT、COLA、Xenon、LED……；认不出品牌时是整个名字
+    public var variant: String?
+
+    public init(brand: FormatBrand? = nil, variant: String? = nil) {
+        self.brand = brand
+        self.variant = variant
+    }
+
+    /// 标签颜色：激光 IMAX 和氙灯 IMAX 分开，和统计一致
+    public var colorHex: UInt32 {
+        guard let brand else { return formatBrandColor("") }
+        if brand == .imax, let variant,
+           ["激光", "laser", "cola", "xt", "gt"].contains(where: { variant.range(of: $0, options: .caseInsensitive) != nil }) {
+            return formatBrandColor("激光 IMAX")
+        }
+        return brand.colorHex
+    }
+}
+
+/// 认制式栏：拷贝的品牌、2D/3D、声音格式
+public func filmFormat(_ format: String) -> FilmFormat {
+    let f = format.precomposedStringWithCompatibilityMapping
+    var film = FilmFormat()
+    film.brand = screenBrands.first { $0.isMentioned(in: f) }
+    film.sound = soundBrands.filter { $0.isMentioned(in: f) }
+    if film.brand == .dolbyCinema { film.sound.removeAll { $0 == .dolbyAtmos } }
+    if f.range(of: "3D", options: .caseInsensitive) != nil {
+        film.dimension = "3D"
+    } else if f.range(of: "2D", options: .caseInsensitive) != nil {
+        film.dimension = "2D"
+    }
+    film.extra = leftover(f)
+    return film
+}
+
+/// 认特效厅栏；没填（普通厅）为 nil
+public func specialHall(_ special: String?) -> SpecialHall? {
+    let s = (special ?? "").precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespaces)
+    guard !s.isEmpty else { return nil }
+    let brand = (screenBrands + soundBrands).first { $0.isMentioned(in: s) }
+    return SpecialHall(brand: brand, variant: leftover(s))
+}
+
+/// 删掉认得的字眼后剩下的部分；什么都不剩为 nil
+private func leftover(_ text: String) -> String? {
+    var rest = text
+    let known = FormatBrand.allCases.flatMap(\.words) + ["2d", "3d", "影厅", "厅"]
+    for word in known.sorted(by: { $0.count > $1.count }) {
+        rest = rest.replacingOccurrences(of: word, with: " ", options: .caseInsensitive)
+    }
+    let separators = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "/／·•,，、+＋|｜()（）"))
+    let tokens = rest.components(separatedBy: separators).filter { !$0.isEmpty }
+    return tokens.isEmpty ? nil : tokens.joined(separator: " ")
+}

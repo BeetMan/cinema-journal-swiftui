@@ -1,0 +1,286 @@
+import SwiftUI
+import UIKit
+import MovieTrackerCore
+
+/// 内置的 Logo 图：Assets 里有 format-imax、chain-wanda 这样的图就用图，没有就画字。
+///
+/// 现有的图都来自 Wikimedia Commons，标为 PD-textlogo（文字 Logo，不受版权保护，但仍是各家的商标）。
+/// 下载后去掉了编辑器元数据、改成不带单位的尺寸，IMAX 去掉了 ®：
+/// - format-imax：File:IMAX.svg
+/// - format-dolby-cinema：File:Dolby_Cinema_2021_logo.svg
+/// - format-dolby-vision：File:Dolby_Vision_2021_logo.svg
+/// - format-dolby-atmos：File:Dolby_Atmos_(logo).svg
+/// - format-4dx：File:4DX_2019_logo.svg
+/// - format-screenx：File:SCREENX_Logo_(2024).svg
+/// - chain-cgv：File:CGV_logo.svg
+/// - chain-huanying：File:HOYTS_LOGO_RED-01.png（缩到 900 像素宽）
+@MainActor
+enum BrandArt {
+    private static var cache: [String: UIImage?] = [:]
+
+    static func image(_ name: String) -> UIImage? {
+        if let hit = cache[name] { return hit }
+        let image = UIImage(named: name)
+        cache[name] = image
+        return image
+    }
+}
+
+extension MovieRecord {
+    /// 影片制式（拷贝的版本）
+    var formatTag: FilmFormat { filmFormat(format) }
+    /// 特效厅；普通厅为 nil
+    var hallTag: SpecialHall? { specialHall(special) }
+}
+
+/// 品牌色：深色下原样，浅色下压暗，米白底上才看得清
+func brandTint(_ hex: UInt32) -> Color {
+    Color(uiColor: UIColor { traits in
+        let color = UIColor(hex: hex)
+        return traits.userInterfaceStyle == .dark ? color : color.darkened(by: 0.38)
+    })
+}
+
+extension FilmFormat {
+}
+
+extension SpecialHall {
+    /// 标签上 Logo 后面的字：「GT厅」；杜比影院这样只有品牌的写「厅」
+    var caption: String {
+        let v = variant ?? ""
+        return ["厅", "影院", "影城"].contains(where: v.hasSuffix) ? v : v + "厅"
+    }
+
+    var spokenText: String {
+        [brand?.spokenName, variant, "厅"].compactMap { $0 }.joined(separator: " ")
+    }
+}
+
+// MARK: - 制式
+
+extension FormatBrand {
+    /// Logo 图的高度系数：上下两行的杜比 Logo 放大些，上面的 Dolby 才和旁边的 2D 差不多高；
+    /// 4DX 的 X 上下出头，ScreenX 字母撑满整个高度
+    fileprivate var artScale: CGFloat {
+        switch self {
+        case .dolbyCinema, .dolbyVision: 1.65
+        case .fourDX: 1.2
+        case .screenX: 0.85
+        default: 1
+        }
+    }
+}
+
+/// 制式品牌的 Logo：单色，跟着前景色走；没图时按各家字标的样子写字
+struct FormatLogo: View {
+    let brand: FormatBrand
+    /// 大致的字高
+    var height: CGFloat = 11
+
+    var body: some View {
+        if let image = BrandArt.image(brand.logoName) {
+            Image(uiImage: image)
+                .renderingMode(.template)
+                .resizable()
+                .scaledToFit()
+                .frame(height: height * 1.15 * brand.artScale)
+        } else {
+            wordmark
+                .lineLimit(1)
+                .fixedSize()
+        }
+    }
+
+    @ViewBuilder
+    private var wordmark: some View {
+        let size = height * 1.3
+        switch brand {
+        case .imax:
+            Text(verbatim: "IMAX")
+                .font(.system(size: size, weight: .black))
+                .fontWidth(.expanded)
+                .tracking(-size * 0.02)
+        case .dolbyCinema, .dolbyVision, .dolbyAtmos:
+            // 像杜比现在的 Logo 那样上下叠：Dolby 大字，下面一行小字，窄卡片上也放得下
+            VStack(alignment: .leading, spacing: -size * 0.12) {
+                Text(verbatim: "Dolby").font(.system(size: size * 0.86, weight: .heavy))
+                Text(verbatim: dolbySuffix)
+                    .font(.system(size: size * 0.4, weight: .semibold))
+                    .tracking(size * 0.09)
+            }
+        case .cinity:
+            Text(verbatim: "CINITY")
+                .font(.system(size: size * 0.92, weight: .semibold))
+                .fontWidth(.expanded)
+                .tracking(size * 0.08)
+        case .onyx:
+            Text(verbatim: "ONYX")
+                .font(.system(size: size * 0.92, weight: .light))
+                .fontWidth(.expanded)
+                .tracking(size * 0.22)
+        case .cgs:
+            HStack(alignment: .firstTextBaseline, spacing: size * 0.25) {
+                Text(verbatim: "CGS").font(.system(size: size, weight: .black)).italic()
+                Text(verbatim: "中国巨幕").font(.system(size: size * 0.8, weight: .semibold))
+            }
+        case .dtsX:
+            Text(verbatim: "DTS:X").font(.system(size: size, weight: .heavy)).italic()
+        case .fourDX:
+            Text(verbatim: "4DX").font(.system(size: size, weight: .black)).italic()
+        case .screenX:
+            Text(verbatim: "ScreenX").font(.system(size: size, weight: .bold))
+        case .mx4d:
+            Text(verbatim: "MX4D").font(.system(size: size, weight: .black))
+        case .luxe:
+            Text(verbatim: "LUXE")
+                .font(.system(size: size * 0.95, weight: .medium, design: .serif))
+                .tracking(size * 0.2)
+        }
+    }
+
+    private var dolbySuffix: String {
+        switch brand {
+        case .dolbyVision: "VISION"
+        case .dolbyAtmos: "ATMOS"
+        default: "CINEMA"
+        }
+    }
+}
+
+/// 制式和特效厅的标签行：拷贝的版本（IMAX 2D）、声音格式（杜比全景声）、特效厅（IMAX GT厅）各是各的，
+/// 在特效厅看普通拷贝时一眼看得出来（2D + IMAX GT厅）
+struct FormatTags: View {
+    enum Look {
+        /// 海报、深色底上：白字白描边
+        case outline
+        /// 票根、卡片上：各自的品牌色，浅品牌色的底
+        case tinted
+    }
+
+    enum Part { case film, sound, hall }
+
+    let record: MovieRecord
+    var look: Look = .outline
+    var fontSize: CGFloat = 12
+    var parts: [Part] = [.film, .sound, .hall]
+    /// 只放一个（最窄的卡片）：按 parts 的顺序放第一个，一般是制式
+    var single = false
+    /// 再省：有 Logo 的只留 Logo 加「厅」/2D，不写型号（GT、XT）和认不出的字
+    var brief = false
+    /// 放不下时标签可以截断，不撑宽
+    var compressible = false
+
+    private enum Item: Hashable {
+        case film(FormatBrand?, String, UInt32)
+        case sound(FormatBrand)
+        case hall(FormatBrand?, String, UInt32)
+    }
+
+    private var items: [Item] {
+        let film = record.formatTag
+        var items: [Item] = []
+        for part in parts {
+            switch part {
+            case .film where film.brand != nil || !film.caption.isEmpty:
+                let caption = brief && film.brand != nil ? film.dimension ?? "" : film.caption
+                items.append(.film(film.brand, caption, film.colorHex))
+            case .sound:
+                items += film.sound.map(Item.sound)
+            case .hall:
+                if let hall = record.hallTag {
+                    let caption = brief && hall.brand != nil ? "厅" : hall.caption
+                    items.append(.hall(hall.brand, caption, hall.colorHex))
+                }
+            default:
+                break
+            }
+        }
+        return single ? Array(items.prefix(1)) : items
+    }
+
+    /// 读屏念的只含 parts 里的部分（票根上影厅、制式两栏各念各的）；省掉没画的也照念
+    private var spokenText: String {
+        let film = record.formatTag
+        var words: [String] = []
+        if parts.contains(.film) { words += [film.brand?.spokenName, film.dimension, film.extra].compactMap { $0 } }
+        if parts.contains(.sound) { words += film.sound.map(\.spokenName) }
+        var spoken: [String] = []
+        if !words.isEmpty { spoken.append("制式 " + words.joined(separator: " ")) }
+        if parts.contains(.hall), let hall = record.hallTag { spoken.append("特效厅 " + hall.spokenText) }
+        return spoken.joined(separator: "，")
+    }
+
+    var body: some View {
+        HStack(spacing: 6) {
+            ForEach(items, id: \.self) { item in
+                chip(item)
+                    .fixedSize(horizontal: !compressible, vertical: true)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(spokenText)
+    }
+
+    @ViewBuilder
+    private func chip(_ item: Item) -> some View {
+        switch item {
+        case .film(let brand, let caption, let color), .hall(let brand, let caption, let color):
+            capsule(color: color) { BrandLabel(brand: brand, text: caption, fontSize: fontSize) }
+        case .sound(let brand):
+            capsule(color: brand.colorHex) { FormatLogo(brand: brand, height: fontSize * 0.8) }
+        }
+    }
+
+    private func capsule(color: UInt32, @ViewBuilder content: () -> some View) -> some View {
+        content()
+            .lineLimit(1)
+            .padding(.horizontal, fontSize * 0.68)
+            .frame(minHeight: fontSize * 1.85)
+            .modifier(TagLook(look: look, color: brandTint(color)))
+    }
+}
+
+/// Logo 加后面的小字（2D、GT厅）；没品牌时只有字
+struct BrandLabel: View {
+    let brand: FormatBrand?
+    let text: String
+    var fontSize: CGFloat = 12
+
+    var body: some View {
+        HStack(spacing: fontSize * 0.45) {
+            if let brand { FormatLogo(brand: brand, height: fontSize * 0.8) }
+            if !text.isEmpty {
+                Text(verbatim: text)
+                    .font(.system(size: fontSize, weight: .semibold))
+                    .textCase(.uppercase)
+                    .opacity(brand == nil ? 1 : 0.85)
+            }
+        }
+    }
+}
+
+private struct TagLook: ViewModifier {
+    let look: FormatTags.Look
+    let color: Color
+
+    func body(content: Content) -> some View {
+        switch look {
+        case .outline:
+            content
+                .foregroundStyle(.white.opacity(0.92))
+                .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 1))
+        case .tinted:
+            content
+                .foregroundStyle(color)
+                .background(color.opacity(0.14), in: Capsule())
+        }
+    }
+}
+
+// MARK: - 院线
+
+/// 院线的 Logo 图；名单外的院线或还没放图的为 nil
+@MainActor
+func chainLogo(_ chain: String) -> UIImage? {
+    chainLogoName(chain).flatMap(BrandArt.image)
+}

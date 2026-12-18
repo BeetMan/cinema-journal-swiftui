@@ -161,9 +161,9 @@ struct RecordFormView: View {
                         row("特效", text: $special, prompt: "普通厅留空", field: .special, next: .price,
                             suggestions: [Self.ordinaryHall] + specialHallOptions, showsSelection: true)
                     } header: {
-                        Text("制式")
+                        Text("制式与特效厅")
                     } footer: {
-                        Text("特效：IMAX、杜比、CINITY 等特效厅的标注")
+                        Text("制式填拷贝的版本，如 IMAX 2D、杜比影院 3D；特效填放映的特效厅，如 IMAX GT、杜比影院。在特效厅看普通拷贝时，制式填 2D，特效照填")
                     }
                     .listRowBackground(Palette.surface)
 
@@ -456,7 +456,7 @@ struct RecordFormView: View {
         guard let scan else { return "" }
         let names: [(Field, String)] = [
             (.title, "片名"), (.date, "日期"), (.cinema, "影院"), (.hall, "影厅"), (.seat, "座位"), (.region, "地区"),
-            (.format, "制式"), (.special, "特效"), (.price, "票价"), (.note, "备注"),
+            (.format, "制式"), (.special, "特效厅"), (.price, "票价"), (.note, "备注"),
         ]
         return names.filter { scan.doubtful.contains($0.0) && mark($0.0) == .doubtful }.map(\.1).joined(separator: "、")
     }
@@ -569,7 +569,7 @@ struct RecordFormView: View {
     private static func labels(_ fields: Set<TicketField>) -> String {
         let order: [(TicketField, String)] = [
             (.title, "片名"), (.date, "日期"), (.cinema, "影院"), (.hall, "影厅"), (.seat, "座位"), (.city, "地区"),
-            (.format, "制式"), (.special, "特效"), (.price, "票价"), (.note, "备注"),
+            (.format, "制式"), (.special, "特效厅"), (.price, "票价"), (.note, "备注"),
         ]
         return order.filter { fields.contains($0.0) }.map(\.1).joined(separator: "、")
     }

@@ -112,7 +112,7 @@ public func isUnknownCinema(_ name: String) -> Bool {
 }
 
 /// 常见院线和影院品牌：括号前的部分出现关键字就归到这个品牌，先匹配的优先
-private let cinemaChains: [(keyword: String, name: String)] = [
+let cinemaChains: [(keyword: String, name: String)] = [
     ("万达", "万达"), ("万象", "万象"), ("cgv", "CGV"), ("卢米埃", "卢米埃"), ("博纳", "博纳"),
     ("奥斯卡", "奥斯卡"), ("幸福蓝海", "幸福蓝海"), ("沃美", "沃美"), ("寰映", "寰映"),
     ("上影", "上影"), ("sfc", "上影"), ("横店", "横店"), ("中影", "中影"), ("英皇", "英皇"),
@@ -122,6 +122,23 @@ private let cinemaChains: [(keyword: String, name: String)] = [
     ("海岸", "海岸"), ("宝能", "宝能"), ("银兴", "银兴"), ("新天地", "新天地"), ("嘉华", "嘉华"),
     ("百丽宫", "百丽宫"), ("cinema city", "Cinema City"), ("amc", "AMC"), ("cinemark", "Cinemark"),
 ]
+
+/// 院线 Logo 图片的名字（Assets 里是 chain-<这个>）；键是上面的统一名称
+let chainLogoSlugs: [String: String] = [
+    "万达": "wanda", "万象": "mixc", "CGV": "cgv", "卢米埃": "lumiere", "博纳": "bona",
+    "奥斯卡": "oscar", "幸福蓝海": "omnijoi", "沃美": "wome", "寰映": "huanying",
+    "上影": "sfc", "横店": "hengdian", "中影": "chinafilm", "英皇": "emperor", "UME": "ume",
+    "金逸": "jinyi", "大地": "dadi", "耀莱成龙": "yaolai", "星轶": "xingyi", "华夏": "huaxia",
+    "保利": "poly", "百老汇": "broadway", "嘉禾": "goldenharvest", "MCL": "mcl", "星美": "stellar",
+    "太平洋": "pacific", "苏宁": "suning", "文投": "wentou", "喜满客": "ximanke", "海岸": "haian",
+    "宝能": "baoneng", "银兴": "yinxing", "新天地": "xintiandi", "嘉华": "jiahua", "百丽宫": "palace",
+    "Cinema City": "cinemacity", "AMC": "amc", "Cinemark": "cinemark",
+]
+
+/// 院线 Logo 图片在 Assets 里的名字；不在上面名单里的院线为 nil
+public func chainLogoName(_ chain: String) -> String? {
+    chainLogoSlugs[chain].map { "chain-" + $0 }
+}
 
 /// 不区分影院的通用词：影城、国际、IMAX、店……按长的先删
 private let genericCinemaWords = [

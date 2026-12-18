@@ -232,18 +232,8 @@ private struct HeroSlide: View {
                 .lineLimit(1)
                 .padding(.top, 18)
             if !record.formatTags.isEmpty {
-                HStack(spacing: 6) {
-                    ForEach(record.formatTags, id: \.self) { tag in
-                        Text(tag)
-                            .font(.system(size: 12, weight: .semibold))
-                            .lineLimit(1)
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 4)
-                            .foregroundStyle(.white.opacity(0.92))
-                            .overlay(Capsule().strokeBorder(.white.opacity(0.35), lineWidth: 1))
-                    }
-                }
-                .padding(.top, 14)
+                FormatTags(record: record, fontSize: 12)
+                    .padding(.top, 14)
             }
         }
     }

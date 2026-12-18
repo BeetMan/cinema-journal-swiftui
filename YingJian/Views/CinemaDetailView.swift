@@ -134,20 +134,33 @@ struct CinemaDetailView: View {
         date.replacingOccurrences(of: "?", with: "？")
     }
 
-    // MARK: - 制式、影厅
+    // MARK: - 特效厅、制式、影厅
 
+    /// 特效厅（在什么厅看的）和制式（拷贝的版本）分开数：特效厅也会放普通拷贝
     @ViewBuilder
     private func tags(_ records: [MovieRecord]) -> some View {
-        let formats = counted(records.map(\.category).filter { $0 != "其他" })
+        let specials = counted(records.map { ($0.special ?? "").trimmingCharacters(in: .whitespaces) })
+        let formats = counted(records.map { $0.format.trimmingCharacters(in: .whitespaces) })
         let halls = counted(records.map(\.hall))
-        if !formats.isEmpty || !halls.isEmpty {
+        if !specials.isEmpty || !formats.isEmpty || !halls.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
+                if !specials.isEmpty {
+                    Text("特效厅").eyebrow()
+                    FlowLayout(spacing: 8) {
+                        ForEach(specials, id: \.value) { item in
+                            let hall = specialHall(item.value)
+                            brandCountTag(brand: hall?.brand, text: hall?.caption ?? item.value, sound: [],
+                                          color: hall?.colorHex ?? 0, count: item.count, spoken: "特效厅 \(item.value)")
+                        }
+                    }
+                }
                 if !formats.isEmpty {
-                    Text("制式").eyebrow()
+                    Text("制式").eyebrow().padding(.top, specials.isEmpty ? 0 : 6)
                     FlowLayout(spacing: 8) {
                         ForEach(formats, id: \.value) { item in
-                            let color = Color(hex: formatBrandColor(item.value))
-                            countTag(item.value, item.count, color: color)
+                            let film = filmFormat(item.value)
+                            brandCountTag(brand: film.brand, text: film.caption, sound: film.sound,
+                                          color: film.colorHex, count: item.count, spoken: "制式 \(item.value)")
                         }
                     }
                 }
@@ -167,6 +180,39 @@ struct CinemaDetailView: View {
         var counts: [String: Int] = [:]
         for v in values where !v.isEmpty { counts[v, default: 0] += 1 }
         return rankedValues(values).map { ($0, counts[$0] ?? 0) }
+    }
+
+    /// 有品牌的画 Logo（品牌色）加小字，没品牌的照旧是色点加字
+    @ViewBuilder
+    private func brandCountTag(
+        brand: FormatBrand?, text: String, sound: [FormatBrand], color: UInt32, count: Int, spoken: String
+    ) -> some View {
+        if brand == nil && sound.isEmpty {
+            countTag(text, count, color: brandTint(color))
+        } else {
+            HStack(spacing: 6) {
+                if let brand {
+                    FormatLogo(brand: brand, height: 10.5).foregroundStyle(brandTint(color))
+                }
+                if !text.isEmpty {
+                    Text(verbatim: text)
+                        .font(.system(size: 13))
+                        .textCase(.uppercase)
+                        .foregroundStyle(Palette.ink)
+                }
+                ForEach(sound, id: \.self) { brand in
+                    FormatLogo(brand: brand, height: 10.5).foregroundStyle(brandTint(brand.colorHex))
+                }
+                Text(verbatim: "×\(count)")
+                    .font(Typeface.mono(11))
+                    .foregroundStyle(Palette.muted)
+            }
+            .padding(.horizontal, 11)
+            .frame(minHeight: 30)
+            .card(radius: 14)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("\(spoken)，\(count) 场")
+        }
     }
 
     private func countTag(_ text: String, _ count: Int, color: Color) -> some View {
