@@ -30,6 +30,7 @@ struct ViewingMapView: View {
     @State private var position: MapCameraPosition = .automatic
     @State private var selected: String?
     @State private var isFullscreen = false
+    @State private var mapSize: CGSize = .zero
     @State private var points: [String: CLLocationCoordinate2D] = [:]
     @State private var loading = false
     @State private var retry = 0
@@ -47,27 +48,10 @@ struct ViewingMapView: View {
                     NavigationLink("去影院总览", value: ToolRoute.cinemas)
                 }
             } else {
-                GeometryReader { proxy in
-                    let size = proxy.size
-                    let wide = size.width > size.height || size.width >= 760
-                    let panelWidth = wide ? min(380, size.width * 0.44) : size.width
-                    let panelHeight = wide ? size.height : size.height * 0.46
-                    ZStack(alignment: .topLeading) {
-                        map
-                            .frame(width: wide && !isFullscreen ? size.width - panelWidth : size.width,
-                                   height: wide || isFullscreen ? size.height : size.height - panelHeight)
-                        panel
-                            .frame(width: panelWidth, height: panelHeight)
-                            .offset(x: wide ? size.width - (isFullscreen ? 0 : panelWidth) : 0,
-                                    y: wide ? 0 : size.height - (isFullscreen ? 0 : panelHeight))
-                            .allowsHitTesting(!isFullscreen)
-                            .accessibilityHidden(isFullscreen)
-                    }
-                    .frame(width: size.width, height: size.height, alignment: .topLeading)
-                    .clipped()
-                    .animation(reduceMotion ? nil : .smooth(duration: 0.38), value: isFullscreen)
+                GeometryReader { bounds in
+                    mapLayout(insets: bounds.safeAreaInsets)
+                        .ignoresSafeArea(.container)
                 }
-                .ignoresSafeArea(.container, edges: isFullscreen ? .all : [])
                 .overlay(alignment: .topLeading) {
                     if isFullscreen, let current {
                         Button { focus(nil) } label: {
@@ -85,8 +69,8 @@ struct ViewingMapView: View {
             }
         }
         .background(Palette.background)
-        .toolbarBackground(isFullscreen ? .hidden : .automatic, for: .navigationBar)
-        .navigationTitle(isFullscreen ? "" : "观影地图")
+        .toolbarBackground(.hidden, for: .navigationBar)
+        .navigationTitle(cities.isEmpty ? "观影地图" : "")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !cities.isEmpty {
@@ -125,6 +109,47 @@ struct ViewingMapView: View {
         }
         .task(id: Lookup(names: cities.map(\.name), retry: retry)) {
             await locateCities()
+        }
+    }
+
+    private func mapLayout(insets: EdgeInsets) -> some View {
+        GeometryReader { proxy in
+            let size = proxy.size
+            let wide = size.width > size.height || size.width >= 760
+            let rail = wide ? insets.trailing : 0
+            let panelWidth = wide ? min(380 + rail, size.width * 0.48) : size.width
+            let panelHeight = wide ? size.height : size.height * 0.46
+            let viewport = CGSize(width: wide && !isFullscreen ? size.width - panelWidth : size.width,
+                                  height: wide || isFullscreen ? size.height : size.height - panelHeight)
+            ZStack(alignment: .topLeading) {
+                map
+                    .frame(width: viewport.width, height: viewport.height)
+                    .task(id: viewport) {
+                        guard mapSize != viewport else { return }
+                        if mapSize != .zero {
+                            // 等折叠或列表收放结束，再按新的可见范围取景。
+                            try? await Task.sleep(for: .milliseconds(reduceMotion ? 0 : 400))
+                            guard !Task.isCancelled else { return }
+                            overviewCamera = nil
+                            mapSize = viewport
+                            if !position.positionedByUser { moveCamera(to: current) }
+                        } else {
+                            mapSize = viewport
+                        }
+                    }
+                panel(bottomInset: insets.bottom)
+                    .padding(.top, wide && rail < 44 ? insets.top : 0)
+                    .padding(.trailing, rail)
+                    .background(Palette.surface)
+                    .frame(width: panelWidth, height: panelHeight)
+                    .offset(x: wide ? size.width - (isFullscreen ? 0 : panelWidth) : 0,
+                            y: wide ? 0 : size.height - (isFullscreen ? 0 : panelHeight))
+                    .allowsHitTesting(!isFullscreen)
+                    .accessibilityHidden(isFullscreen)
+            }
+            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .clipped()
+            .animation(reduceMotion ? nil : .smooth(duration: 0.38), value: isFullscreen)
         }
     }
 
@@ -191,24 +216,23 @@ struct ViewingMapView: View {
         }
     }
 
-    private var panel: some View {
+    private func panel(bottomInset: CGFloat) -> some View {
         ZStack {
-            panelContent(nil)
+            panelContent(nil, bottomInset: bottomInset)
                 .opacity(current == nil ? 1 : 0)
                 .offset(x: current == nil || reduceMotion ? 0 : -28)
                 .allowsHitTesting(current == nil)
                 .accessibilityHidden(current != nil)
             if let current {
-                panelContent(current)
+                panelContent(current, bottomInset: bottomInset)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 42)))
             }
         }
         .animation(.smooth(duration: reduceMotion ? 0.15 : 0.38), value: selected)
         .clipped()
-        .background(Palette.surface)
     }
 
-    private func panelContent(_ city: ViewingCity?) -> some View {
+    private func panelContent(_ city: ViewingCity?, bottomInset: CGFloat) -> some View {
         VStack(spacing: 0) {
             HStack {
                 if let city {
@@ -260,6 +284,7 @@ struct ViewingMapView: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, 18)
             }
+            .contentMargins(.bottom, bottomInset, for: .scrollContent)
         }
         .foregroundStyle(Palette.ink)
         .tint(Palette.ink)
@@ -355,7 +380,7 @@ struct ViewingMapView: View {
         let span = minimum * MKMapPointsPerMeterAtLatitude(first.latitude)
         // 全览两侧多留一格标记的位置，避开 Duo 外屏右侧的系统控件。
         let width = max(rect.width * (city == nil ? 2.1 : 1.5), span)
-        let height = max(rect.height * 1.5, span)
+        let height = max(rect.height * (mapSize.height < 400 ? 1.75 : 1.5), span)
         animateCamera(.rect(MKMapRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)))
     }
 
