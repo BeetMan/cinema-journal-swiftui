@@ -33,7 +33,13 @@ struct ScreeningView: View {
     @State private var isDragging = false
     /// 底部进度条快拖时的连续位置（非 nil 时接管舞台位置）
     @State private var scrubPosition: CGFloat? = nil
+    @State private var safeAreaInsets = EdgeInsets()
     @FocusState private var focused: Bool
+
+    /// iPhone Duo 外屏右侧相机/侧栏安全区形态
+    private var hasTrailingRail: Bool {
+        safeAreaInsets.trailing >= 44 && safeAreaInsets.top < 36
+    }
 
     private let interval: Double = 6
 
@@ -91,6 +97,7 @@ struct ScreeningView: View {
             stage
             controls
         }
+        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeAreaInsets = $0 }
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
@@ -358,23 +365,32 @@ struct ScreeningView: View {
     // MARK: - 控制条与快拖滑块
 
     private var controls: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Spacer()
-                Button {
-                    dismiss()
-                } label: {
+        ZStack {
+            // 关闭按钮：iPhone Duo 外屏放入右侧栏（与相机孔和侧栏中轴线 48pt 对齐），其余机型放右上角
+            Button {
+                dismiss()
+            } label: {
+                if hasTrailingRail {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 17, weight: .medium))
+                        .imageScale(.large)
+                        .frame(width: 48, height: 48)
+                        .coverFlowGlass(circle: true)
+                } else {
                     Image(systemName: "xmark")
                         .font(.system(size: 13.5, weight: .semibold))
                         .frame(width: 36, height: 36)
                         .coverFlowGlass(circle: true)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("退出放映")
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("退出放映")
+            .padding(.trailing, hasTrailingRail ? 24 : 20)
+            .padding(.top, hasTrailingRail ? 84 : 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            .ignoresSafeArea(.container, edges: hasTrailingRail ? .trailing : [])
 
-            Spacer()
-
+            // 底部控制条与快拖滑块：忽略横向安全区，真正居中于整块物理屏幕
             VStack(spacing: 6) {
                 // 经典 Cover Flow 底部快速定位滑块（按住左右拖可高速扫过整年/全部片单）
                 if order.count > 1 {
@@ -424,9 +440,11 @@ struct ScreeningView: View {
                 .padding(.vertical, 3)
                 .coverFlowGlass(circle: false)
             }
+            .padding(.horizontal, 20)
+            .padding(.bottom, 10)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            .ignoresSafeArea(.container, edges: .horizontal)
         }
-        .padding(.horizontal, 20)
-        .padding(.vertical, 10)
         .foregroundStyle(.white)
         .opacity(controlsVisible ? 1 : 0)
         .allowsHitTesting(controlsVisible)
