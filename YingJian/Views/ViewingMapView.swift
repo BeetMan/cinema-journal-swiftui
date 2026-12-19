@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import MapKit
 import MovieTrackerCore
 
@@ -35,8 +36,16 @@ struct ViewingMapView: View {
     }
 
     @State private var level: SheetLevel = .medium
-    @GestureState private var drag: CGFloat = 0
+    @State private var dragDelta: CGFloat = 0
+    @State private var isDragging = false
+    @State private var scrollAtTop = true
+    @State private var listOverflows = false
+    @State private var listTopY: CGFloat = .greatestFiniteMagnitude
     @State private var mapSize: CGSize = .zero
+
+    private var snapAnimation: Animation? {
+        reduceMotion ? nil : .spring(response: 0.34, dampingFraction: 0.84)
+    }
     @State private var points: [String: CLLocationCoordinate2D] = [:]
     @State private var loading = false
     @State private var retry = 0
@@ -126,17 +135,28 @@ struct ViewingMapView: View {
             let medium = min(expanded, max(collapsed, size.height * 0.46))
             let stops = [collapsed, medium, expanded]
             let resting = stops[level.rawValue]
-            let height = min(expanded, max(collapsed, resting - drag))
+            let restingOffset = expanded - resting
+            let maxOffset = max(0, expanded - collapsed)
+            let rawOffset = restingOffset + dragDelta
+            // 越界拖动使用橡皮筋阻尼，避免硬顶感
+            let panelOffset: CGFloat = if rawOffset < 0 {
+                rawOffset * 0.22
+            } else if rawOffset > maxOffset {
+                maxOffset + (rawOffset - maxOffset) * 0.22
+            } else {
+                rawOffset
+            }
+            let visibleHeight = expanded - panelOffset
             let viewport = CGSize(width: size.width, height: size.height - (isFullscreen ? 0 : min(resting, medium)))
-            let progress = max(0, min(1, (height - medium) / max(1, expanded - medium)))
+            let progress = max(0, min(1, (visibleHeight - medium) / max(1, expanded - medium)))
             // 只有 Duo 展开态（顶部无刘海、右侧有状态栏安全区）才需要给面板让出右栏；
             // 普通 iPhone 横屏的底部 Home 指示条安全区不是右栏。
             let hasTrailingRail = insets.trailing >= 44 && insets.top < 36
             let rail = hasTrailingRail ? insets.trailing * progress : 0
             ZStack(alignment: .bottom) {
                 map
-                    .frame(width: size.width, height: isFullscreen ? size.height : size.height - min(height, medium) + 22)
-                    .frame(height: size.height, alignment: .top)
+                    .frame(width: size.width, height: size.height)
+                    .safeAreaPadding(.bottom, isFullscreen ? 0 : min(resting, medium))
                     .task(id: viewport) {
                         guard mapSize != viewport else { return }
                         if mapSize != .zero {
@@ -150,35 +170,87 @@ struct ViewingMapView: View {
                             mapSize = viewport
                         }
                     }
-                panel(bottomInset: insets.bottom, stops: stops)
+                panel(bottomInset: insets.bottom, scrollBottomMargin: insets.bottom + restingOffset, stops: stops)
                     .padding(.trailing, rail)
-                    .frame(width: size.width, height: height, alignment: .top)
+                    .frame(width: size.width, height: expanded, alignment: .top)
                     .background(Palette.background)
                     .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22))
                     .shadow(color: .black.opacity(0.12), radius: 10, y: -3)
-                    .offset(y: isFullscreen ? height + 30 : 0)
+                    .offset(y: isFullscreen ? expanded + 30 : panelOffset)
                     .allowsHitTesting(!isFullscreen)
                     .accessibilityHidden(isFullscreen)
             }
             .frame(width: size.width, height: size.height)
             .clipped()
-            .animation(reduceMotion ? nil : .smooth(duration: 0.38), value: isFullscreen)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: level)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: drag == 0)
+            .animation(reduceMotion ? nil : .smooth(duration: 0.36), value: isFullscreen)
+            .sensoryFeedback(.impact(flexibility: .soft, intensity: 0.5), trigger: level)
         }
     }
 
-    private func resizePanel(_ stops: [CGFloat]) -> some Gesture {
-        DragGesture(minimumDistance: 5, coordinateSpace: .global)
-            .updating($drag) { value, translation, _ in
-                translation = value.translation.height
+    private func settlePanel(translation: CGSize, velocity: CGSize, stops: [CGFloat]) {
+        let vy = velocity.height
+        let nextLevel: SheetLevel
+        if vy < -1300 {
+            nextLevel = .expanded
+        } else if vy > 1300 {
+            nextLevel = .collapsed
+        } else if vy < -320 {
+            nextLevel = SheetLevel(rawValue: min(SheetLevel.expanded.rawValue, level.rawValue + 1)) ?? level
+        } else if vy > 320 {
+            nextLevel = SheetLevel(rawValue: max(SheetLevel.collapsed.rawValue, level.rawValue - 1)) ?? level
+        } else {
+            let currentHeight = stops[level.rawValue] - translation.height
+            let nearest = SheetLevel.allCases.min {
+                abs(stops[$0.rawValue] - currentHeight) < abs(stops[$1.rawValue] - currentHeight)
+            } ?? level
+            if nearest != level {
+                nextLevel = nearest
+            } else if translation.height < -28, level.rawValue < SheetLevel.expanded.rawValue {
+                let gap = max(1, stops[level.rawValue + 1] - stops[level.rawValue])
+                nextLevel = (-translation.height) >= gap * 0.28
+                    ? (SheetLevel(rawValue: level.rawValue + 1) ?? level)
+                    : level
+            } else if translation.height > 28, level.rawValue > SheetLevel.collapsed.rawValue {
+                let gap = max(1, stops[level.rawValue] - stops[level.rawValue - 1])
+                nextLevel = translation.height >= gap * 0.28
+                    ? (SheetLevel(rawValue: level.rawValue - 1) ?? level)
+                    : level
+            } else {
+                nextLevel = level
+            }
+        }
+        withAnimation(snapAnimation) {
+            level = nextLevel
+            dragDelta = 0
+            isDragging = false
+        }
+    }
+
+    private func cyclePanelLevel() {
+        let next: SheetLevel = switch level {
+        case .collapsed: .medium
+        case .medium: .expanded
+        case .expanded: .medium
+        }
+        withAnimation(snapAnimation) {
+            level = next
+            dragDelta = 0
+            isDragging = false
+        }
+    }
+
+    private func resizePanelHeader(_ stops: [CGFloat]) -> some Gesture {
+        DragGesture(minimumDistance: 4, coordinateSpace: .global)
+            .onChanged { value in
+                isDragging = true
+                dragDelta = value.translation.height
             }
             .onEnded { value in
-                let target = stops[level.rawValue] - value.predictedEndTranslation.height
-                let nearest = SheetLevel.allCases.min {
-                    abs(stops[$0.rawValue] - target) < abs(stops[$1.rawValue] - target)
-                }
-                if let nearest { level = nearest }
+                settlePanel(
+                    translation: value.translation,
+                    velocity: CGSize(width: value.velocity.width, height: value.velocity.height),
+                    stops: stops
+                )
             }
     }
 
@@ -245,15 +317,15 @@ struct ViewingMapView: View {
         }
     }
 
-    private func panel(bottomInset: CGFloat, stops: [CGFloat]) -> some View {
+    private func panel(bottomInset: CGFloat, scrollBottomMargin: CGFloat, stops: [CGFloat]) -> some View {
         ZStack {
-            panelContent(nil, bottomInset: bottomInset, stops: stops)
+            panelContent(nil, bottomInset: bottomInset, scrollBottomMargin: scrollBottomMargin, stops: stops)
                 .opacity(current == nil ? 1 : 0)
                 .offset(x: current == nil || reduceMotion ? 0 : -28)
                 .allowsHitTesting(current == nil)
                 .accessibilityHidden(current != nil)
             if let current {
-                panelContent(current, bottomInset: bottomInset, stops: stops)
+                panelContent(current, bottomInset: bottomInset, scrollBottomMargin: scrollBottomMargin, stops: stops)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 42)))
             }
         }
@@ -261,19 +333,17 @@ struct ViewingMapView: View {
         .clipped()
     }
 
-    private func panelContent(_ city: ViewingCity?, bottomInset: CGFloat, stops: [CGFloat]) -> some View {
+    private func panelContent(_ city: ViewingCity?, bottomInset: CGFloat, scrollBottomMargin: CGFloat, stops: [CGFloat]) -> some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                Button {
-                    level = level == .expanded ? .collapsed : .expanded
-                } label: {
-                    Capsule().fill(Palette.muted.opacity(0.45))
-                        .frame(width: 38, height: 5)
-                        .frame(maxWidth: .infinity).frame(height: 20)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(level == .expanded ? "收起列表" : "展开列表")
+                Capsule().fill(Palette.muted.opacity(0.45))
+                    .frame(width: 38, height: 5)
+                    .frame(maxWidth: .infinity).frame(height: 20)
+                    .contentShape(Rectangle())
+                    .onTapGesture { cyclePanelLevel() }
+                    .accessibilityElement()
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityLabel(level == .expanded ? "收起列表" : "展开列表")
                 HStack {
                     if let city {
                         Button("全部城市", systemImage: "chevron.left") { focus(nil) }
@@ -296,7 +366,7 @@ struct ViewingMapView: View {
                 .padding(.horizontal, 18).frame(height: 48)
             }
             .contentShape(Rectangle())
-            .simultaneousGesture(resizePanel(stops))
+            .gesture(resizePanelHeader(stops))
             Divider()
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -327,12 +397,33 @@ struct ViewingMapView: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, 18)
             }
-            .contentMargins(.bottom, bottomInset, for: .scrollContent)
+            .contentMargins(.bottom, scrollBottomMargin, for: .scrollContent)
             .scrollDisabled(level == .collapsed)
             .scrollBounceBehavior(.basedOnSize)
-            // 列表区域交给 ScrollView 自己处理；三档拖拽只从顶部把手与标题栏发起，
-            // 这样 medium 档也能滚动长列表，不会和拖面板互相抢手势。
-            .opacity(level == .collapsed && drag == 0 ? 0 : 1)
+            .onGeometryChange(for: CGFloat.self) { $0.frame(in: .global).minY } action: { minY in
+                if (city?.name) == selected {
+                    listTopY = minY
+                }
+            }
+            .modifier(SheetScrollObserver(active: (city?.name) == selected) { atTop, overflows in
+                scrollAtTop = atTop
+                listOverflows = overflows
+            })
+            .modifier(SheetPanModifier(
+                active: (city?.name) == selected,
+                listTopInWindow: { listTopY },
+                isCollapsed: { level == .collapsed },
+                canPullDownFromScroll: { scrollAtTop },
+                listOverflows: { listOverflows },
+                onChanged: { dy in
+                    isDragging = true
+                    dragDelta = dy
+                },
+                onEnded: { translation, velocity in
+                    settlePanel(translation: translation, velocity: velocity, stops: stops)
+                }
+            ))
+            .opacity(level == .collapsed && !isDragging ? 0 : 1)
             .accessibilityHidden(level == .collapsed)
         }
         .foregroundStyle(Palette.ink)
@@ -386,8 +477,11 @@ struct ViewingMapView: View {
     }
 
     private func focus(_ name: String?) {
+        scrollAtTop = true
         if let city = cities.first(where: { $0.name == name }) {
-            if !isFullscreen && level == .expanded { level = .medium }
+            if !isFullscreen && level == .expanded {
+                withAnimation(snapAnimation) { level = .medium }
+            }
             overviewCamera = visibleCamera
             locator.loadCached(sites(in: city))
             selected = city.name
@@ -485,6 +579,174 @@ private extension View {
             self.glassEffect(.regular.interactive(), in: .capsule)
         } else {
             self.background(.regularMaterial, in: Capsule())
+        }
+    }
+}
+
+// MARK: - 面板原生拖拽手势与滚动联动（iOS 18+）
+
+private struct SheetPanModifier: ViewModifier {
+    var active: Bool
+    var listTopInWindow: () -> CGFloat
+    var isCollapsed: () -> Bool
+    var canPullDownFromScroll: () -> Bool
+    var listOverflows: () -> Bool
+    var onChanged: (CGFloat) -> Void
+    var onEnded: (CGSize, CGSize) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.gesture(
+                SheetPanGesture(
+                    active: active,
+                    listTopInWindow: listTopInWindow,
+                    isCollapsed: isCollapsed,
+                    canPullDownFromScroll: canPullDownFromScroll,
+                    listOverflows: listOverflows,
+                    onChanged: onChanged,
+                    onEnded: onEnded
+                )
+            )
+        } else {
+            content
+        }
+    }
+}
+
+private struct SheetScrollObserver: ViewModifier {
+    let active: Bool
+    let onChange: (_ atTop: Bool, _ overflows: Bool) -> Void
+
+    private struct Metrics: Equatable {
+        let atTop: Bool
+        let overflows: Bool
+    }
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollGeometryChange(for: Metrics.self) { geo in
+                let atTop = (geo.contentOffset.y + geo.contentInsets.top) <= 2
+                let visibleHeight = max(0, geo.containerSize.height - geo.contentInsets.top - geo.contentInsets.bottom)
+                let overflows = geo.contentSize.height > visibleHeight + 2
+                return Metrics(atTop: atTop, overflows: overflows)
+            } action: { _, metrics in
+                if active { onChange(metrics.atTop, metrics.overflows) }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct SheetPanGesture: UIGestureRecognizerRepresentable {
+    var active: Bool
+    var listTopInWindow: () -> CGFloat
+    var isCollapsed: () -> Bool
+    var canPullDownFromScroll: () -> Bool
+    var listOverflows: () -> Bool
+    var onChanged: (CGFloat) -> Void
+    var onEnded: (CGSize, CGSize) -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var active: Bool
+        var listTopInWindow: () -> CGFloat
+        var isCollapsed: () -> Bool
+        var canPullDownFromScroll: () -> Bool
+        var listOverflows: () -> Bool
+        var onChanged: (CGFloat) -> Void
+        var onEnded: (CGSize, CGSize) -> Void
+
+        init(
+            active: Bool,
+            listTopInWindow: @escaping () -> CGFloat,
+            isCollapsed: @escaping () -> Bool,
+            canPullDownFromScroll: @escaping () -> Bool,
+            listOverflows: @escaping () -> Bool,
+            onChanged: @escaping (CGFloat) -> Void,
+            onEnded: @escaping (CGSize, CGSize) -> Void
+        ) {
+            self.active = active
+            self.listTopInWindow = listTopInWindow
+            self.isCollapsed = isCollapsed
+            self.canPullDownFromScroll = canPullDownFromScroll
+            self.listOverflows = listOverflows
+            self.onChanged = onChanged
+            self.onEnded = onEnded
+        }
+
+        func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+            guard active,
+                  !isCollapsed(),
+                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
+                  let view = pan.view,
+                  let window = view.window else { return false }
+            let winY = pan.location(in: window).y
+            guard winY >= listTopInWindow() else { return false }
+            let v = pan.velocity(in: view)
+            guard abs(v.y) > 0, abs(v.y) > abs(v.x) * 1.15 else { return false }
+            return !listOverflows() || (canPullDownFromScroll() && v.y > 0)
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            false
+        }
+
+        func gestureRecognizer(
+            _ gestureRecognizer: UIGestureRecognizer,
+            shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
+        ) -> Bool {
+            // 仅与列表 ScrollView 协调，绝不拦截 MKMapView 拖拽
+            active && (otherGestureRecognizer is UIPanGestureRecognizer) && (otherGestureRecognizer.view is UIScrollView)
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator {
+        Coordinator(
+            active: active,
+            listTopInWindow: listTopInWindow,
+            isCollapsed: isCollapsed,
+            canPullDownFromScroll: canPullDownFromScroll,
+            listOverflows: listOverflows,
+            onChanged: onChanged,
+            onEnded: onEnded
+        )
+    }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let pan = UIPanGestureRecognizer()
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = context.coordinator
+        return pan
+    }
+
+    func updateUIGestureRecognizer(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        let c = context.coordinator
+        c.active = active
+        c.listTopInWindow = listTopInWindow
+        c.isCollapsed = isCollapsed
+        c.canPullDownFromScroll = canPullDownFromScroll
+        c.listOverflows = listOverflows
+        c.onChanged = onChanged
+        c.onEnded = onEnded
+    }
+
+    func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
+        guard let view = recognizer.view else { return }
+        switch recognizer.state {
+        case .began, .changed:
+            context.coordinator.onChanged(recognizer.translation(in: view).y)
+        case .ended:
+            let t = recognizer.translation(in: view)
+            let v = recognizer.velocity(in: view)
+            context.coordinator.onEnded(CGSize(width: t.x, height: t.y), CGSize(width: v.x, height: v.y))
+        case .cancelled, .failed:
+            context.coordinator.onEnded(.zero, .zero)
+        default:
+            break
         }
     }
 }
