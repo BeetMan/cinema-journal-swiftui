@@ -4,6 +4,23 @@ import MovieTrackerCore
 
 struct ViewingMapView: View {
     let cities: [ViewingCity]
+    @Environment(MovieStore.self) private var store
+    @State private var editing: CinemaSite?
+    private var locator: CinemaLocator { store.cinemaLocator }
+
+    private var sites: [CinemaSite] {
+        guard let city = current else { return [] }
+        return city.cinemas.map { CinemaSite(city: city.name, name: $0.name, visits: $0.visits) }
+    }
+
+    private var automaticSites: [CinemaSite] {
+        sites.filter { store.payload.cinemaCorrections[$0.id]?.location == nil }
+    }
+
+    private func location(_ site: CinemaSite) -> CinemaLocation? {
+        store.payload.cinemaCorrections[site.id]?.location ?? locator.matches[site.id]
+    }
+
     @State private var position: MapCameraPosition = .automatic
     @State private var selected: String?
     @State private var points: [String: CLLocationCoordinate2D] = [:]
@@ -48,6 +65,21 @@ struct ViewingMapView: View {
                 }
             }
         }
+        .sheet(item: $editing) { site in
+            CinemaLocationSheet(site: site, center: points[site.city])
+        }
+        .task(id: Lookup(names: automaticSites.map(\.id), retry: retry)) {
+            guard let city = current else { return }
+            await locator.locate(automaticSites, center: points[city.name], store: store)
+        }
+        .onChange(of: locator.matches) { _, _ in
+            if let city = current, !position.positionedByUser { focus(city.name) }
+        }
+        .onChange(of: store.payload.cinemaCorrections) { _, _ in
+            if let city = current {
+                focus(city.name)
+            }
+        }
         .task(id: Lookup(names: cities.map(\.name), retry: retry)) {
             await locateCities()
         }
@@ -55,7 +87,21 @@ struct ViewingMapView: View {
 
     private var map: some View {
         Map(position: $position, interactionModes: [.pan, .zoom]) {
-            ForEach(cities) { city in
+            ForEach(sites) { site in
+                if let place = location(site) {
+                    Annotation(site.name, coordinate: place.coordinate) {
+                        Button { editing = site } label: {
+                            ChainBadge(chain: cinemaChain(site.name), size: 32)
+                                .padding(3)
+                                .background(.white, in: RoundedRectangle(cornerRadius: 10))
+                                .shadow(color: .black.opacity(0.24), radius: 4, y: 2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("\(site.name)，\(site.visits) 场，查看位置")
+                    }
+                }
+            }
+            ForEach(current == nil ? cities : []) { city in
                 if let point = points[city.name] {
                     Annotation(city.name, coordinate: point) {
                         Button { focus(city.name) } label: {
@@ -63,8 +109,8 @@ struct ViewingMapView: View {
                                 .font(.system(.subheadline, design: .rounded, weight: .bold))
                                 .frame(minWidth: 32, minHeight: 32)
                                 .padding(.horizontal, 4)
-                                .foregroundStyle(selected == city.name ? Color.black : Color.white)
-                                .background(selected == city.name ? Palette.amber : Color(hex: 0x9A4610), in: Capsule())
+                                .foregroundStyle(Color.white)
+                                .background(Color(hex: 0x9A4610), in: Capsule())
                                 .overlay(Capsule().stroke(.white, lineWidth: 2))
                                 .shadow(color: .black.opacity(0.22), radius: 4, y: 2)
                         }
@@ -76,7 +122,7 @@ struct ViewingMapView: View {
         }
         .mapStyle(.standard(emphasis: .muted, pointsOfInterest: .excludingAll))
         .overlay {
-            if points.isEmpty {
+            if points.isEmpty && current == nil {
                 Group {
                     if loading {
                         ProgressView("正在查找城市")
@@ -119,14 +165,8 @@ struct ViewingMapView: View {
                             Text(loading ? "正在查找城市" : "未找到城市坐标，可在影院详情中修改城市名")
                                 .font(.footnote).foregroundStyle(Palette.muted).padding(.top, 12)
                         }
-                        ForEach(city.cinemas) { cinema in
-                            NavigationLink(value: ToolRoute.cinema(cinema.name)) {
-                                HStack(spacing: 12) {
-                                    ChainBadge(chain: cinemaChain(cinema.name), date: cinema.lastDate)
-                                    row(cinema.name, subtitle: "最近 \(cinema.lastDate)", visits: cinema.visits)
-                                }
-                                .contentShape(Rectangle())
-                            }
+                        ForEach(sites) { site in
+                            cinemaRow(site)
                             Divider()
                         }
                     } else {
@@ -153,6 +193,38 @@ struct ViewingMapView: View {
         .background(Palette.surface)
     }
 
+    private func cinemaRow(_ site: CinemaSite) -> some View {
+        let place = location(site)
+        let manual = store.payload.cinemaCorrections[site.id]?.location != nil
+        let pending = locator.searching == site.id
+        let subtitle: String
+        if let place {
+            subtitle = (manual ? "已校正 · " : "") + (place.address.isEmpty ? place.name : place.address)
+        } else if locator.failed.contains(site.id) {
+            subtitle = "搜索失败，点右侧图标重试"
+        } else if let results = locator.candidates[site.id] {
+            subtitle = results.isEmpty ? "未找到影院，点右侧标点" : "有 \(results.count) 个候选，点右侧选择"
+        } else {
+            subtitle = pending ? "正在匹配地址…" : "等待匹配"
+        }
+        return HStack(spacing: 6) {
+            NavigationLink(value: ToolRoute.cinema(site.name)) {
+                HStack(spacing: 12) {
+                    ChainBadge(chain: cinemaChain(site.name))
+                    row(site.name, subtitle: subtitle, visits: site.visits)
+                }
+                .contentShape(Rectangle())
+            }
+            Button { editing = site } label: {
+                Image(systemName: place == nil ? "mappin.and.ellipse" : "map.fill")
+                    .foregroundStyle(Palette.accent)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("\(site.name)的位置")
+        }
+    }
+
     private func row(_ title: String, subtitle: String, visits: Int) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 4) {
@@ -170,8 +242,13 @@ struct ViewingMapView: View {
     private func focus(_ name: String?) {
         selected = name
         let center = name.flatMap { points[$0] } ?? (name == nil && points.count == 1 ? points.values.first : nil)
+        let pins = sites.compactMap { location($0)?.coordinate }
         withAnimation(.easeInOut(duration: 0.35)) {
-            if let center {
+            if pins.count == 1, let pin = pins.first {
+                position = .region(MKCoordinateRegion(center: pin, latitudinalMeters: 5000, longitudinalMeters: 5000))
+            } else if !pins.isEmpty {
+                position = .automatic
+            } else if let center {
                 position = .region(MKCoordinateRegion(center: center, latitudinalMeters: 65000, longitudinalMeters: 65000))
             } else {
                 position = .automatic

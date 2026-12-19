@@ -24,6 +24,7 @@ final class MovieStore {
 
     /// 详情页的影片资料和评分（只缓存在本机）
     let filmInfo = FilmInfoStore()
+    let cinemaLocator = CinemaLocator()
     /// 票根原图本地留档
     let ticketPhotos = TicketPhotoStore.appDefault
     private(set) var ticketPhotoRevision = 0
@@ -181,6 +182,12 @@ final class MovieStore {
         return ticketPhotos.summary()
     }
 
+    func correctLocation(_ location: CinemaLocation?, key: String) throws {
+        var next = payload
+        next.cinemaCorrections[key] = CinemaCorrection(location: location, updatedAt: now())
+        try persist(next)
+    }
+
     // MARK: - 本地导入
 
     @discardableResult
@@ -207,7 +214,8 @@ final class MovieStore {
     func mergeBackup(_ parsed: ParsedImport) throws -> (added: Int, skipped: Int, posterCount: Int, appliedSettings: Bool) {
         let result = RecordTransfer.mergeInto(existing: payload.records, incoming: parsed.records, now: now())
         var next = payload
-        var didChange = false
+        next.cinemaCorrections = mergeCorrections(payload.cinemaCorrections, parsed.cinemaCorrections)
+        var didChange = next.cinemaCorrections != payload.cinemaCorrections
         if result.added > 0 {
             let liveIDs = Set(result.records.map(\.id))
             next.records = result.records
@@ -237,6 +245,7 @@ final class MovieStore {
 
     func replaceBackup(_ parsed: ParsedImport) throws {
         var next = RecordTransfer.replacePayload(payload, with: parsed.records, now: now())
+        next.cinemaCorrections = mergeCorrections(payload.cinemaCorrections, parsed.cinemaCorrections)
         if !parsed.posters.isEmpty {
             next.posters = mergePosterEntries(next.posters, parsed.posters)
         }
@@ -299,6 +308,15 @@ final class MovieStore {
         guard count > 0 else { return 0 }
         var next = payload
         next.records = records
+        for (old, new) in zip(payload.records, records) where old.cinema != new.cinema || old.region != new.region {
+            let source = CinemaCorrection.key(city: old.region, cinema: old.cinema)
+            let target = CinemaCorrection.key(city: new.region, cinema: new.cinema)
+            guard let location = next.cinemaCorrections[source]?.location else { continue }
+            if next.cinemaCorrections[target]?.location == nil {
+                next.cinemaCorrections[target] = CinemaCorrection(location: location, updatedAt: new.updatedAt)
+            }
+            next.cinemaCorrections[source] = CinemaCorrection(location: nil, updatedAt: new.updatedAt)
+        }
         return saveChange(next) ? count : 0
     }
 

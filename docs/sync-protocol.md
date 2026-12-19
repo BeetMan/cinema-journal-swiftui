@@ -1,6 +1,6 @@
 # 同步协议规范
 
-**版本：** schema 3  
+**版本：** schema 4（无影院校正时沿用 schema 3）
 **参考实现：** `movie-tracker`（TypeScript）→ `src/lib/records.ts`
 
 ---
@@ -33,10 +33,11 @@ WebDAV 服务器上只有一个文件：
 
 ```json
 {
-  "schema": 3,
+  "schema": 4,
   "records": [ <MovieRecord>, ... ],
   "tombstones": [ <Tombstone>, ... ],
-  "posters": { "<title|year>": <PosterEntry>, ... }
+  "posters": { "<title|year>": <PosterEntry>, ... },
+  "cinemaCorrections": { "<城市>\n<影院名>": <CinemaCorrection>, ... }
 }
 ```
 
@@ -84,6 +85,19 @@ WebDAV 服务器上只有一个文件：
 - `match`：`null` 表示搜过但没找到 / 用户清除了匹配
 - `updatedAt`：0 = 自动匹配，> 0 = 用户手动选过（优先级最高）
 
+### CinemaCorrection
+
+```json
+{
+  "location": { "name": "万达影城", "address": "东莞市万江街道", "latitude": 23.0, "longitude": 113.0 },
+  "updatedAt": 1700000000000
+}
+```
+
+键由记录的城市和影院名以换行符分隔。坐标来自 MapKit，地址可留空。仅保存用户确认的地图候选或手动标点。恢复自动匹配时省略 `location`，保留毫秒时间戳，防止旧设备恢复已经清除的位置。按键合并，较新的校正生效，时间相同保留远端值。
+
+旧快照缺少 `cinemaCorrections` 时视为空。存在校正或清除记录时写入 schema 4，旧版客户端读取后中止同步。普通 JSON 和 CSV 仅包含观影记录。
+
 ## 合并规则
 
 ```
@@ -97,7 +111,7 @@ mergePosterEntries(a, b):
   updatedAt 相同时：match 非 null 的一方胜出
 ```
 
-合并满足**交换律**（a ⊕ b = b ⊕ a），各设备独立合并结果一致。
+远端快照作为第一个参数，海报和影院校正在时间相同时沿用远端结果。
 
 ## 同步流程
 
@@ -105,6 +119,6 @@ mergePosterEntries(a, b):
 2. `GET movie-tracker/snapshot.json.enc`
    - 404 → 视为空快照
    - 200 → 解密 → 解析为 SyncPayload
-3. `mergeSnapshots(remote, local)` → merged
+3. `mergeSyncPayloads(remote, local)` → merged
 4. 若 merged ≠ remote（内容指纹变化）→ 加密 → `PUT`
 5. 更新本地存储为 merged

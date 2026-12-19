@@ -119,7 +119,7 @@ struct SettingsView: View {
             titleVisibility: .visible,
             presenting: pendingImport
         ) { parsed in
-            let isBackup = parsed.isFullBackup || !parsed.posters.isEmpty || parsed.settings != nil
+            let isBackup = parsed.isFullBackup || !parsed.posters.isEmpty || !parsed.cinemaCorrections.isEmpty || parsed.settings != nil
             Button(isBackup ? "合并导入（去重，合并海报与设置）" : "合并导入（保留现有，自动去重）") {
                 do {
                     if isBackup {
@@ -157,8 +157,9 @@ struct SettingsView: View {
         } message: { parsed in
             let droppedNote = parsed.dropped > 0 ? "，忽略 \(parsed.dropped) 条空片名" : ""
             let posterNote = parsed.posters.isEmpty ? "" : "、\(parsed.posters.count) 条海报缓存"
+            let locationNote = parsed.cinemaCorrections.isEmpty ? "" : "、影院位置校正"
             let settingsNote = parsed.settings == nil ? "" : "及非敏感偏好设置"
-            Text("读取到 \(parsed.records.count) 条有效记录\(posterNote)\(settingsNote)\(droppedNote)，请选择导入方式：")
+            Text("读取到 \(parsed.records.count) 条有效记录\(posterNote)\(locationNote)\(settingsNote)\(droppedNote)，请选择导入方式：")
         }
     }
 
@@ -308,7 +309,7 @@ struct SettingsView: View {
         } header: {
             Text("数据备份与导入")
         } footer: {
-            Text("完整备份包含记录、海报匹配缓存与非敏感偏好设置（不含 API Key 与同步密码）。JSON / CSV 与网页版通用；票根原图仅留在本机")
+            Text("完整备份包含记录、手动校正的影院位置、海报匹配缓存与非敏感偏好设置（不含 API Key 与同步密码）。JSON / CSV 与网页版通用；票根原图仅留在本机")
         }
         .listRowBackground(Palette.surface)
     }
@@ -365,7 +366,7 @@ struct SettingsView: View {
             do {
                 let data = try Data(contentsOf: url)
                 let parsed = try RecordTransfer.parse(data: data, fileExtension: url.pathExtension)
-                if parsed.records.isEmpty && parsed.posters.isEmpty && parsed.settings == nil {
+                if parsed.records.isEmpty && parsed.cinemaCorrections.isEmpty && parsed.posters.isEmpty && parsed.settings == nil {
                     transferNotice = .failure("文件里没有可导入的有效数据")
                 } else {
                     transferNotice = nil

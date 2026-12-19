@@ -1,6 +1,6 @@
 import Foundation
 
-public let schemaVersion = 3
+public let schemaVersion = 4
 
 // MARK: - Tombstone
 
@@ -64,7 +64,7 @@ public struct Snapshot: Codable, Sendable {
     public var records: [MovieRecord]
     public var tombstones: [Tombstone]
 
-    public init(schema: Int = schemaVersion, records: [MovieRecord] = [], tombstones: [Tombstone] = []) {
+    public init(schema: Int = 3, records: [MovieRecord] = [], tombstones: [Tombstone] = []) {
         self.schema = schema; self.records = records; self.tombstones = tombstones
     }
 
@@ -76,9 +76,14 @@ public struct SyncPayload: Codable, Sendable {
     public var records: [MovieRecord]
     public var tombstones: [Tombstone]
     public var posters: PosterEntries
+    public var cinemaCorrections: CinemaCorrections {
+        didSet { if !cinemaCorrections.isEmpty { schema = schemaVersion } }
+    }
 
-    public init(schema: Int = schemaVersion, records: [MovieRecord] = [], tombstones: [Tombstone] = [], posters: PosterEntries = [:]) {
+    public init(schema: Int = 3, records: [MovieRecord] = [], tombstones: [Tombstone] = [], posters: PosterEntries = [:], cinemaCorrections: CinemaCorrections = [:]) {
         self.schema = schema; self.records = records; self.tombstones = tombstones; self.posters = posters
+        self.cinemaCorrections = cinemaCorrections
+        if !cinemaCorrections.isEmpty { self.schema = schemaVersion }
     }
 
     public static var empty: SyncPayload { .init() }
@@ -87,9 +92,10 @@ public struct SyncPayload: Codable, Sendable {
 extension SyncPayload {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        schema = try c.decodeIfPresent(Int.self, forKey: .schema) ?? schemaVersion
+        schema = try c.decodeIfPresent(Int.self, forKey: .schema) ?? 3
         records = try c.decode([MovieRecord].self, forKey: .records)
         tombstones = try c.decodeIfPresent([Tombstone].self, forKey: .tombstones) ?? []
+        cinemaCorrections = try c.decodeIfPresent(CinemaCorrections.self, forKey: .cinemaCorrections) ?? [:]
         posters = try c.decodeIfPresent(PosterEntries.self, forKey: .posters) ?? [:]
     }
 }
@@ -123,6 +129,7 @@ public func snapshotKey(_ s: Snapshot) -> String {
 }
 
 public func syncPayloadKey(_ p: SyncPayload) -> String {
-    snapshotKey(Snapshot(schema: p.schema, records: p.records, tombstones: p.tombstones))
-        + "#" + p.posters.map { "\($0.key)=\($0.value.updatedAt)" }.sorted().joined(separator: ",")
+    let locations = p.cinemaCorrections.map { "\($0.key)=\($0.value.updatedAt)" }.sorted().joined(separator: ",")
+    return snapshotKey(Snapshot(schema: p.schema, records: p.records, tombstones: p.tombstones))
+        + "#" + p.posters.map { "\($0.key)=\($0.value.updatedAt)" }.sorted().joined(separator: ",") + "#" + locations
 }

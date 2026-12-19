@@ -10,6 +10,7 @@ struct CinemaDetailView: View {
     /// 改名、合并后跟着换成新名字
     @State private var name: String
     @State private var sheet: Sheet?
+    @State private var locationSite: CinemaSite?
 
     private enum Sheet: String, Identifiable {
         case rename, merge, region
@@ -31,6 +32,14 @@ struct CinemaDetailView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 28) {
                         header(summary)
+                        if !summary.region.isEmpty && !summary.isUnknown {
+                            let site = CinemaSite(city: summary.region, name: name, visits: summary.visits)
+                            Button {
+                                locationSite = site
+                            } label: {
+                                Label("查看或校正影院位置", systemImage: "map")
+                            }
+                        }
                         stats(summary, records: records)
                         tags(records)
                         films(records, library: library)
@@ -60,6 +69,10 @@ struct CinemaDetailView: View {
                 .accessibilityLabel("整理这家影院")
                 .disabled(records.isEmpty)
             }
+        }
+        .sheet(item: $locationSite) { site in
+            CinemaLocationSheet(site: site, center: nil)
+                .task { await store.cinemaLocator.locate([site], center: nil, store: store) }
         }
         .sheet(item: $sheet) { sheet in
             switch sheet {

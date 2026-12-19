@@ -30,10 +30,11 @@ public func mergeSyncPayloads(_ a: SyncPayload, _ b: SyncPayload) -> SyncPayload
         Snapshot(schema: b.schema, records: b.records, tombstones: b.tombstones)
     )
     return SyncPayload(
-        schema: merged.schema,
+        schema: 3,
         records: merged.records,
         tombstones: merged.tombstones,
-        posters: mergePosterEntries(a.posters, b.posters)
+        posters: mergePosterEntries(a.posters, b.posters),
+        cinemaCorrections: mergeCorrections(a.cinemaCorrections, b.cinemaCorrections)
     )
 }
 

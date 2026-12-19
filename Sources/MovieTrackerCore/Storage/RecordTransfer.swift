@@ -48,6 +48,7 @@ public struct FullBackup: Codable, Equatable, Sendable {
     public var schema: Int
     public var records: [MovieRecord]
     public var tombstones: [Tombstone]
+    public var cinemaCorrections: CinemaCorrections?
     public var posters: PosterEntries
     public var settings: AppBackupSettings?
 
@@ -58,6 +59,7 @@ public struct FullBackup: Codable, Equatable, Sendable {
         case schema
         case records
         case tombstones
+        case cinemaCorrections
         case posters
         case settings
     }
@@ -70,7 +72,8 @@ public struct FullBackup: Codable, Equatable, Sendable {
         self.type = Self.formatType
         self.version = 1
         self.exportedAt = exportedAt
-        self.schema = schemaVersion
+        self.schema = payload.schema
+        self.cinemaCorrections = payload.cinemaCorrections
         self.records = payload.records
         self.tombstones = payload.tombstones
         self.posters = payload.posters
@@ -81,6 +84,7 @@ public struct FullBackup: Codable, Equatable, Sendable {
 public struct ParsedImport: Equatable, Sendable {
     public let records: [MovieRecord]
     public let dropped: Int
+    public let cinemaCorrections: CinemaCorrections
     public let posters: PosterEntries
     public let settings: AppBackupSettings?
     public let isFullBackup: Bool
@@ -89,11 +93,13 @@ public struct ParsedImport: Equatable, Sendable {
         records: [MovieRecord],
         dropped: Int,
         posters: PosterEntries = [:],
+        cinemaCorrections: CinemaCorrections = [:],
         settings: AppBackupSettings? = nil,
         isFullBackup: Bool = false
     ) {
         self.records = records
         self.dropped = dropped
+        self.cinemaCorrections = cinemaCorrections
         self.posters = posters
         self.settings = settings
         self.isFullBackup = isFullBackup
@@ -203,6 +209,7 @@ public enum RecordTransfer {
             throw RecordTransferError.invalidFormat
         }
         let rawItems: [Any]
+        var corrections: CinemaCorrections = [:]
         var posters: PosterEntries = [:]
         var settings: AppBackupSettings?
         var isFullBackup = false
@@ -215,6 +222,9 @@ public enum RecordTransfer {
             }
             if dict["_type"] as? String == FullBackup.formatType {
                 isFullBackup = true
+            }
+            if let entries = dict["cinemaCorrections"] as? [String: Any] {
+                corrections = try JSONDecoder().decode(CinemaCorrections.self, from: JSONSerialization.data(withJSONObject: entries))
             }
             if let rawPosters = dict["posters"],
                let posterData = try? JSONSerialization.data(withJSONObject: rawPosters),
@@ -254,6 +264,7 @@ public enum RecordTransfer {
             records: sanitized,
             dropped: dropped,
             posters: posters,
+            cinemaCorrections: corrections,
             settings: settings,
             isFullBackup: isFullBackup
         )
@@ -423,10 +434,11 @@ public enum RecordTransfer {
             .map { Tombstone(id: $0.key, deletedAt: $0.value) }
 
         return SyncPayload(
-            schema: schemaVersion,
+            schema: prev.schema,
             records: nextRecords,
             tombstones: nextTombstones,
-            posters: prev.posters
+            posters: prev.posters,
+            cinemaCorrections: prev.cinemaCorrections
         )
     }
 
