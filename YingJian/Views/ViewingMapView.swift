@@ -56,20 +56,6 @@ struct ViewingMapView: View {
                         map
                             .frame(width: wide && !isFullscreen ? size.width - panelWidth : size.width,
                                    height: wide || isFullscreen ? size.height : size.height - panelHeight)
-                            .overlay(alignment: .topLeading) {
-                                if isFullscreen, let current {
-                                    Button { focus(nil) } label: {
-                                        Label(current.name, systemImage: "chevron.left")
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(Palette.ink)
-                                            .padding(.horizontal, 16)
-                                            .frame(minHeight: 44)
-                                            .background(.regularMaterial, in: Capsule())
-                                    }
-                                    .accessibilityLabel("返回全部城市")
-                                    .padding(12)
-                                }
-                            }
                         panel
                             .frame(width: panelWidth, height: panelHeight)
                             .offset(x: wide ? size.width - (isFullscreen ? 0 : panelWidth) : 0,
@@ -81,10 +67,26 @@ struct ViewingMapView: View {
                     .clipped()
                     .animation(reduceMotion ? nil : .smooth(duration: 0.38), value: isFullscreen)
                 }
+                .ignoresSafeArea(.container, edges: isFullscreen ? .all : [])
+                .overlay(alignment: .topLeading) {
+                    if isFullscreen, let current {
+                        Button { focus(nil) } label: {
+                            Label(current.name, systemImage: "chevron.left")
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(Palette.ink)
+                                .padding(.horizontal, 16)
+                                .frame(minHeight: 44)
+                                .background(.regularMaterial, in: Capsule())
+                        }
+                        .accessibilityLabel("返回全部城市")
+                        .padding(12)
+                    }
+                }
             }
         }
         .background(Palette.background)
-        .navigationTitle("观影地图")
+        .toolbarBackground(isFullscreen ? .hidden : .automatic, for: .navigationBar)
+        .navigationTitle(isFullscreen ? "" : "观影地图")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if !cities.isEmpty {
@@ -351,7 +353,8 @@ struct ViewingMapView: View {
             rect = rect.union(MKMapRect(origin: MKMapPoint(coordinate), size: MKMapSize(width: 1, height: 1)))
         }
         let span = minimum * MKMapPointsPerMeterAtLatitude(first.latitude)
-        let width = max(rect.width * 1.5, span)
+        // 全览两侧多留一格标记的位置，避开 Duo 外屏右侧的系统控件。
+        let width = max(rect.width * (city == nil ? 2.1 : 1.5), span)
         let height = max(rect.height * 1.5, span)
         animateCamera(.rect(MKMapRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)))
     }
