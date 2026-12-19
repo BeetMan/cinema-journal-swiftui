@@ -29,6 +29,7 @@ struct ViewingMapView: View {
 
     @State private var position: MapCameraPosition = .automatic
     @State private var selected: String?
+    @State private var isFullscreen = false
     @State private var points: [String: CLLocationCoordinate2D] = [:]
     @State private var loading = false
     @State private var retry = 0
@@ -47,17 +48,38 @@ struct ViewingMapView: View {
                 }
             } else {
                 GeometryReader { proxy in
-                    if proxy.size.width > proxy.size.height || proxy.size.width >= 760 {
-                        HStack(spacing: 0) {
-                            map
-                            panel.frame(width: min(380, proxy.size.width * 0.44))
-                        }
-                    } else {
-                        VStack(spacing: 0) {
-                            map.frame(height: proxy.size.height * 0.54)
-                            panel
-                        }
+                    let size = proxy.size
+                    let wide = size.width > size.height || size.width >= 760
+                    let panelWidth = wide ? min(380, size.width * 0.44) : size.width
+                    let panelHeight = wide ? size.height : size.height * 0.46
+                    ZStack(alignment: .topLeading) {
+                        map
+                            .frame(width: wide && !isFullscreen ? size.width - panelWidth : size.width,
+                                   height: wide || isFullscreen ? size.height : size.height - panelHeight)
+                            .overlay(alignment: .topLeading) {
+                                if isFullscreen, let current {
+                                    Button { focus(nil) } label: {
+                                        Label(current.name, systemImage: "chevron.left")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(Palette.ink)
+                                            .padding(.horizontal, 16)
+                                            .frame(minHeight: 44)
+                                            .background(.regularMaterial, in: Capsule())
+                                    }
+                                    .accessibilityLabel("返回全部城市")
+                                    .padding(12)
+                                }
+                            }
+                        panel
+                            .frame(width: panelWidth, height: panelHeight)
+                            .offset(x: wide ? size.width - (isFullscreen ? 0 : panelWidth) : 0,
+                                    y: wide ? 0 : size.height - (isFullscreen ? 0 : panelHeight))
+                            .allowsHitTesting(!isFullscreen)
+                            .accessibilityHidden(isFullscreen)
                     }
+                    .frame(width: size.width, height: size.height, alignment: .topLeading)
+                    .clipped()
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.38), value: isFullscreen)
                 }
             }
         }
@@ -67,7 +89,12 @@ struct ViewingMapView: View {
         .toolbar {
             if !cities.isEmpty {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Button("显示全部城市", systemImage: "viewfinder") { focus(nil) }
+                    Button { isFullscreen.toggle() } label: {
+                        Image(systemName: isFullscreen ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .foregroundStyle(Palette.ink)
+                            .contentTransition(.symbolEffect(.replace))
+                    }
+                    .accessibilityLabel(isFullscreen ? "退出全屏" : "全屏地图")
                 }
             }
         }
@@ -233,6 +260,7 @@ struct ViewingMapView: View {
             }
         }
         .foregroundStyle(Palette.ink)
+        .tint(Palette.ink)
     }
 
     private func cinemaRow(_ site: CinemaSite) -> some View {
