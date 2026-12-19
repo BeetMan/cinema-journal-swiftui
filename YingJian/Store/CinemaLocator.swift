@@ -33,13 +33,17 @@ final class CinemaLocator {
     private(set) var searching: String?
     private(set) var failed: Set<String> = []
 
-    func locate(_ sites: [CinemaSite], center: CLLocationCoordinate2D?, store: MovieStore) async {
+    func loadCached(_ sites: [CinemaSite]) {
         let defaults = UserDefaults.standard
         for site in sites where matches[site.id] == nil {
             if let data = defaults.data(forKey: "cinema.auto." + site.id) {
                 matches[site.id] = try? JSONDecoder().decode(CinemaLocation.self, from: data)
             }
         }
+    }
+
+    func locate(_ sites: [CinemaSite], center: CLLocationCoordinate2D?, store: MovieStore) async {
+        loadCached(sites)
         for site in sites {
             guard !Task.isCancelled else { return }
             let key = site.id
@@ -53,7 +57,7 @@ final class CinemaLocator {
                 candidates[key] = results
                 if let match = CinemaLocation.automatic(city: site.city, cinema: site.name, candidates: results) {
                     matches[key] = match
-                    defaults.set(try JSONEncoder().encode(match), forKey: "cinema.auto." + key)
+                    UserDefaults.standard.set(try JSONEncoder().encode(match), forKey: "cinema.auto." + key)
                 }
             } catch {
                 guard !Task.isCancelled else { return }

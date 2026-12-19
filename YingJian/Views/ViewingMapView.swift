@@ -5,13 +5,19 @@ import MovieTrackerCore
 struct ViewingMapView: View {
     let cities: [ViewingCity]
     @Environment(MovieStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var overviewCamera: MapCamera?
+    @State private var visibleCamera: MapCamera?
+    @State private var visibleRect: MKMapRect?
+    @State private var markerCity: String?
     @State private var editing: CinemaSite?
     private var locator: CinemaLocator { store.cinemaLocator }
 
-    private var sites: [CinemaSite] {
-        guard let city = current else { return [] }
-        return city.cinemas.map { CinemaSite(city: city.name, name: $0.name, visits: $0.visits) }
+    private func sites(in city: ViewingCity) -> [CinemaSite] {
+        city.cinemas.map { CinemaSite(city: city.name, name: $0.name, visits: $0.visits) }
     }
+
+    private var sites: [CinemaSite] { current.map(sites(in:)) ?? [] }
 
     private var automaticSites: [CinemaSite] {
         sites.filter { store.payload.cinemaCorrections[$0.id]?.location == nil }
@@ -70,24 +76,39 @@ struct ViewingMapView: View {
         }
         .task(id: Lookup(names: automaticSites.map(\.id), retry: retry)) {
             guard let city = current else { return }
-            await locator.locate(automaticSites, center: points[city.name], store: store)
+            let batch = automaticSites
+            await locator.locate(batch, center: points[city.name], store: store)
+            guard !Task.isCancelled, !position.positionedByUser, let visibleRect else { return }
+            // 批量匹配结束后，仅在新标记落到视野外时调整一次。
+            let pins = batch.compactMap { location($0)?.coordinate }
+            if pins.contains(where: { !visibleRect.contains(MKMapPoint($0)) }) {
+                moveCamera(to: city)
+            }
         }
-        .onChange(of: locator.matches) { _, _ in
-            if let city = current, !position.positionedByUser { focus(city.name) }
+        .task(id: selected) {
+            // 镜头开始移动后再切换标记，保留点按时的视觉锚点。
+            if !reduceMotion { try? await Task.sleep(for: .milliseconds(200)) }
+            guard !Task.isCancelled else { return }
+            markerCity = selected
         }
         .onChange(of: store.payload.cinemaCorrections) { _, _ in
-            if let city = current {
-                focus(city.name)
-            }
+            if let current { moveCamera(to: current) }
         }
         .task(id: Lookup(names: cities.map(\.name), retry: retry)) {
             await locateCities()
         }
     }
 
+    private var markedSites: [CinemaSite] {
+        guard let city = cities.first(where: { $0.name == markerCity }) else { return [] }
+        return sites(in: city).filter { location($0) != nil }
+    }
+
     private var map: some View {
-        Map(position: $position, interactionModes: [.pan, .zoom]) {
-            ForEach(sites) { site in
+        let pins = markedSites
+        let cityMarkers = markerCity == nil ? cities : cities.filter { $0.name == markerCity && pins.isEmpty }
+        return Map(position: $position, interactionModes: [.pan, .zoom]) {
+            ForEach(pins) { site in
                 if let place = location(site) {
                     Annotation(site.name, coordinate: place.coordinate) {
                         Button { editing = site } label: {
@@ -101,7 +122,7 @@ struct ViewingMapView: View {
                     }
                 }
             }
-            ForEach(current == nil ? cities : []) { city in
+            ForEach(cityMarkers) { city in
                 if let point = points[city.name] {
                     Annotation(city.name, coordinate: point) {
                         Button { focus(city.name) } label: {
@@ -115,10 +136,16 @@ struct ViewingMapView: View {
                                 .shadow(color: .black.opacity(0.22), radius: 4, y: 2)
                         }
                         .buttonStyle(.plain)
+                        .allowsHitTesting(current == nil)
+                        .accessibilityHidden(current != nil)
                         .accessibilityLabel("\(city.name)，\(city.visits) 场")
                     }
                 }
             }
+        }
+        .onMapCameraChange(frequency: .onEnd) { context in
+            visibleCamera = context.camera
+            visibleRect = context.rect
         }
         .mapStyle(.standard(emphasis: .muted, pointsOfInterest: .excludingAll))
         .overlay {
@@ -136,9 +163,26 @@ struct ViewingMapView: View {
     }
 
     private var panel: some View {
+        ZStack {
+            panelContent(nil)
+                .opacity(current == nil ? 1 : 0)
+                .offset(x: current == nil || reduceMotion ? 0 : -28)
+                .allowsHitTesting(current == nil)
+                .accessibilityHidden(current != nil)
+            if let current {
+                panelContent(current)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 42)))
+            }
+        }
+        .animation(.smooth(duration: reduceMotion ? 0.15 : 0.38), value: selected)
+        .clipped()
+        .background(Palette.surface)
+    }
+
+    private func panelContent(_ city: ViewingCity?) -> some View {
         VStack(spacing: 0) {
             HStack {
-                if let city = current {
+                if let city {
                     Button("全部城市", systemImage: "chevron.left") { focus(nil) }
                         .labelStyle(.iconOnly).frame(width: 32, height: 44)
                     Text(city.name).font(.headline)
@@ -160,12 +204,12 @@ struct ViewingMapView: View {
             Divider()
             ScrollView {
                 LazyVStack(spacing: 0) {
-                    if let city = current {
+                    if let city {
                         if points[city.name] == nil {
                             Text(loading ? "正在查找城市" : "未找到城市坐标，可在影院详情中修改城市名")
                                 .font(.footnote).foregroundStyle(Palette.muted).padding(.top, 12)
                         }
-                        ForEach(sites) { site in
+                        ForEach(sites(in: city)) { site in
                             cinemaRow(site)
                             Divider()
                         }
@@ -187,10 +231,8 @@ struct ViewingMapView: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, 18)
             }
-            .id(selected)
         }
         .foregroundStyle(Palette.ink)
-        .background(Palette.surface)
     }
 
     private func cinemaRow(_ site: CinemaSite) -> some View {
@@ -240,20 +282,50 @@ struct ViewingMapView: View {
     }
 
     private func focus(_ name: String?) {
-        selected = name
-        let center = name.flatMap { points[$0] } ?? (name == nil && points.count == 1 ? points.values.first : nil)
-        let pins = sites.compactMap { location($0)?.coordinate }
-        withAnimation(.easeInOut(duration: 0.35)) {
-            if pins.count == 1, let pin = pins.first {
-                position = .region(MKCoordinateRegion(center: pin, latitudinalMeters: 5000, longitudinalMeters: 5000))
-            } else if !pins.isEmpty {
-                position = .automatic
-            } else if let center {
-                position = .region(MKCoordinateRegion(center: center, latitudinalMeters: 65000, longitudinalMeters: 65000))
+        if let city = cities.first(where: { $0.name == name }) {
+            overviewCamera = visibleCamera
+            locator.loadCached(sites(in: city))
+            selected = city.name
+            moveCamera(to: city)
+        } else {
+            selected = nil
+            if let overviewCamera {
+                animateCamera(.camera(overviewCamera))
+                self.overviewCamera = nil
             } else {
-                position = .automatic
+                moveCamera(to: nil)
             }
         }
+    }
+
+    private func animateCamera(_ target: MapCameraPosition) {
+        withAnimation(reduceMotion ? nil : .smooth(duration: 0.65)) {
+            position = target
+        }
+    }
+
+    /// 用已知坐标确定目标范围，避免 MapKit 根据切换中的标记重新取景。
+    private func moveCamera(to city: ViewingCity?) {
+        let coordinates: [CLLocationCoordinate2D]
+        let minimum: Double
+        if let city {
+            let pins = sites(in: city).compactMap { location($0)?.coordinate }
+            coordinates = pins.isEmpty ? [points[city.name]].compactMap { $0 } : pins
+            minimum = pins.isEmpty ? 65000 : 5000
+        } else {
+            coordinates = Array(points.values)
+            minimum = 65000
+        }
+        guard let first = coordinates.first else { return }
+        let origin = MKMapPoint(first)
+        var rect = MKMapRect(origin: origin, size: MKMapSize(width: 1, height: 1))
+        for coordinate in coordinates.dropFirst() {
+            rect = rect.union(MKMapRect(origin: MKMapPoint(coordinate), size: MKMapSize(width: 1, height: 1)))
+        }
+        let span = minimum * MKMapPointsPerMeterAtLatitude(first.latitude)
+        let width = max(rect.width * 1.5, span)
+        let height = max(rect.height * 1.5, span)
+        animateCamera(.rect(MKMapRect(x: rect.midX - width / 2, y: rect.midY - height / 2, width: width, height: height)))
     }
 
     private struct Lookup: Equatable {
@@ -271,7 +343,8 @@ struct ViewingMapView: View {
                 points[city.name] = CLLocationCoordinate2D(latitude: pair[0], longitude: pair[1])
             }
         }
-        focus(current?.name)
+        let initialCount = points.count
+        if !position.positionedByUser { moveCamera(to: current) }
         for city in cities where points[city.name] == nil {
             guard !Task.isCancelled else { return }
             let point = try? await coordinate(for: city.name)
@@ -280,11 +353,12 @@ struct ViewingMapView: View {
                 points[city.name] = point
                 cached[city.name] = [point.latitude, point.longitude]
                 defaults.set(cached, forKey: "viewingCityCoordinates")
-                if selected == city.name || (selected == nil && !position.positionedByUser) {
-                    focus(selected)
+                if !position.positionedByUser && (selected == city.name || (selected == nil && points.count == 1)) {
+                    moveCamera(to: current)
                 }
             }
         }
+        if selected == nil, !position.positionedByUser, points.count > max(1, initialCount) { moveCamera(to: nil) }
         loading = false
     }
 
