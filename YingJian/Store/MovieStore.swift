@@ -66,6 +66,7 @@ final class MovieStore {
         tmdbKey = tmdbKeyItem.read().flatMap { String(data: $0, encoding: .utf8) } ?? ""
         omdbKey = omdbKeyItem.read().flatMap { String(data: $0, encoding: .utf8) } ?? ""
         lastSyncDate = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Date
+        cinemaLocator.pruneCache(keeping: CinemaSite.all(in: loaded.records))
     }
 
     var records: [MovieRecord] { library.records }
@@ -443,6 +444,7 @@ final class MovieStore {
         try local.save(next)
         payload = next
         library = Library(payload: next)
+        cinemaLocator.pruneCache(keeping: CinemaSite.all(in: next.records))
         revision += 1
         if !fromSync { scheduleAutoSync(after: .seconds(5), force: false) }
     }

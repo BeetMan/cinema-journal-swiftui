@@ -66,7 +66,7 @@ struct ViewingMapView: View {
                                 .foregroundStyle(Palette.ink)
                                 .padding(.horizontal, 16)
                                 .frame(minHeight: 44)
-                                .background(.regularMaterial, in: Capsule())
+                                .mapBackGlass()
                         }
                         .accessibilityLabel("返回全部城市")
                         .padding(12)
@@ -129,7 +129,10 @@ struct ViewingMapView: View {
             let height = min(expanded, max(collapsed, resting - drag))
             let viewport = CGSize(width: size.width, height: size.height - (isFullscreen ? 0 : min(resting, medium)))
             let progress = max(0, min(1, (height - medium) / max(1, expanded - medium)))
-            let rail = insets.trailing >= 44 ? insets.trailing * progress : 0
+            // 只有 Duo 展开态（顶部无刘海、右侧有状态栏安全区）才需要给面板让出右栏；
+            // 普通 iPhone 横屏的底部 Home 指示条安全区不是右栏。
+            let hasTrailingRail = insets.trailing >= 44 && insets.top < 36
+            let rail = hasTrailingRail ? insets.trailing * progress : 0
             ZStack(alignment: .bottom) {
                 map
                     .frame(width: size.width, height: isFullscreen ? size.height : size.height - min(height, medium) + 22)
@@ -325,9 +328,10 @@ struct ViewingMapView: View {
                 .padding(.horizontal, 18)
             }
             .contentMargins(.bottom, bottomInset, for: .scrollContent)
-            .scrollDisabled(level != .expanded)
+            .scrollDisabled(level == .collapsed)
             .scrollBounceBehavior(.basedOnSize)
-            .simultaneousGesture(resizePanel(stops), including: level == .expanded ? .subviews : .all)
+            // 列表区域交给 ScrollView 自己处理；三档拖拽只从顶部把手与标题栏发起，
+            // 这样 medium 档也能滚动长列表，不会和拖面板互相抢手势。
             .opacity(level == .collapsed && drag == 0 ? 0 : 1)
             .accessibilityHidden(level == .collapsed)
         }
@@ -469,6 +473,18 @@ struct ViewingMapView: View {
             return try await MKGeocodingRequest(addressString: name)?.mapItems.first?.location.coordinate
         } else {
             return try await CLGeocoder().geocodeAddressString(name).first?.location?.coordinate
+        }
+    }
+}
+
+private extension View {
+    /// 全屏地图返回胶囊：iOS 26 起用原生 Liquid Glass，低版本回退普通材质。
+    @ViewBuilder
+    func mapBackGlass() -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular.interactive(), in: .capsule)
+        } else {
+            self.background(.regularMaterial, in: Capsule())
         }
     }
 }
