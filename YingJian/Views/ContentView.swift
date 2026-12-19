@@ -206,6 +206,14 @@ struct ContentView: View {
         .animation(.snappy(duration: 0.26), value: store.pendingUndo?.id)
         .sensoryFeedback(.success, trigger: undoTrigger)
         .background(Palette.background.ignoresSafeArea())
+        .alert("未能保存更改", isPresented: Binding(
+            get: { store.saveError != nil },
+            set: { if !$0 { store.saveError = nil } }
+        )) {
+            Button("好") {}
+        } message: {
+            Text(store.saveError ?? "")
+        }
         .environment(ticketTransition)
         .tint(Palette.accent)
         .sheet(item: $sheet, onDismiss: {

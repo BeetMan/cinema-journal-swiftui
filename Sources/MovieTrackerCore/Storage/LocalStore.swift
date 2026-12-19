@@ -9,11 +9,13 @@ public final class LocalStore: @unchecked Sendable {
         fileURL = directory.appendingPathComponent("snapshot.json")
     }
 
-    public func load() -> SyncPayload {
-        queue.sync {
-            guard let data = try? Data(contentsOf: fileURL),
-                  let payload = try? parseSyncPayload(data) else { return .empty }
-            return payload
+    public func load() throws -> SyncPayload {
+        try queue.sync {
+            do {
+                return try parseSyncPayload(Data(contentsOf: fileURL))
+            } catch CocoaError.fileReadNoSuchFile {
+                return .empty
+            }
         }
     }
 

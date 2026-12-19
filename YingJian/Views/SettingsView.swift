@@ -121,25 +121,33 @@ struct SettingsView: View {
         ) { parsed in
             let isBackup = parsed.isFullBackup || !parsed.posters.isEmpty || parsed.settings != nil
             Button(isBackup ? "合并导入（去重，合并海报与设置）" : "合并导入（保留现有，自动去重）") {
-                if isBackup {
-                    let res = store.mergeBackup(parsed)
-                    var parts = ["已合并 \(res.added) 条（跳过 \(res.skipped) 条重复）"]
-                    if res.posterCount > 0 { parts.append("海报 \(res.posterCount) 项") }
-                    if res.appliedSettings { parts.append("已恢复偏好设置") }
-                    transferNotice = .success(parts.joined(separator: "，"))
-                } else {
-                    let res = store.mergeImported(parsed.records)
-                    transferNotice = .success("已合并导入 \(res.added) 条（跳过 \(res.skipped) 条重复）")
+                do {
+                    if isBackup {
+                        let res = try store.mergeBackup(parsed)
+                        var parts = ["已合并 \(res.added) 条（跳过 \(res.skipped) 条重复）"]
+                        if res.posterCount > 0 { parts.append("海报 \(res.posterCount) 项") }
+                        if res.appliedSettings { parts.append("已恢复偏好设置") }
+                        transferNotice = .success(parts.joined(separator: "，"))
+                    } else {
+                        let res = try store.mergeImported(parsed.records)
+                        transferNotice = .success("已合并导入 \(res.added) 条（跳过 \(res.skipped) 条重复）")
+                    }
+                } catch {
+                    transferNotice = .failure("未能保存导入记录：\(error.localizedDescription)")
                 }
                 pendingImport = nil
             }
             Button(isBackup ? "替换全部记录（保留/合并海报与设置）" : "替换全部现有记录", role: .destructive) {
-                if isBackup {
-                    store.replaceBackup(parsed)
-                    transferNotice = .success("已恢复备份（\(parsed.records.count) 条记录）")
-                } else {
-                    store.replaceImported(parsed.records)
-                    transferNotice = .success("已替换导入 \(parsed.records.count) 条记录")
+                do {
+                    if isBackup {
+                        try store.replaceBackup(parsed)
+                        transferNotice = .success("已恢复备份（\(parsed.records.count) 条记录）")
+                    } else {
+                        try store.replaceImported(parsed.records)
+                        transferNotice = .success("已替换导入 \(parsed.records.count) 条记录")
+                    }
+                } catch {
+                    transferNotice = .failure("未能保存导入记录：\(error.localizedDescription)")
                 }
                 pendingImport = nil
             }

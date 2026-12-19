@@ -88,7 +88,7 @@ extension SyncPayload {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schema = try c.decodeIfPresent(Int.self, forKey: .schema) ?? schemaVersion
-        records = try c.decodeIfPresent([MovieRecord].self, forKey: .records) ?? []
+        records = try c.decode([MovieRecord].self, forKey: .records)
         tombstones = try c.decodeIfPresent([Tombstone].self, forKey: .tombstones) ?? []
         posters = try c.decodeIfPresent(PosterEntries.self, forKey: .posters) ?? [:]
     }

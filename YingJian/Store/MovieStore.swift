@@ -55,8 +55,10 @@ final class MovieStore {
 
     private static let lastSyncKey = "lastSyncDate"
 
-    init() {
-        let loaded = local.load()
+    var saveError: String?
+
+    init() throws {
+        let loaded = try local.load()
         payload = loaded
         library = Library(payload: loaded)
         syncConfig = configStore.load()
@@ -71,7 +73,7 @@ final class MovieStore {
 
     /// 新增一条。地区留空时按这家影院去过的地区补上（与网页版一致）
     @discardableResult
-    func add(_ draft: MovieRecord) -> String {
+    func add(_ draft: MovieRecord) throws -> String {
         var r = draft
         r.id = UUID().uuidString.lowercased()
         r.year = MovieRecord.deriveYear(from: r.date)
@@ -79,13 +81,12 @@ final class MovieStore {
         r.updatedAt = now()
         var next = payload
         next.records.append(r)
-        apply(next)
-        changed()
+        try persist(next)
         matchMissingPosters()
         return r.id
     }
 
-    func update(_ draft: MovieRecord) {
+    func update(_ draft: MovieRecord) throws {
         guard let index = payload.records.firstIndex(where: { $0.id == draft.id }) else { return }
         let current = payload.records[index]
         var r = draft
@@ -99,23 +100,18 @@ final class MovieStore {
         r.updatedAt = now()
         var next = payload
         next.records[index] = r
-        apply(next)
-        changed()
+        try persist(next)
         matchMissingPosters()
     }
 
     func delete(id: String) {
         guard let removed = payload.records.first(where: { $0.id == id }) else { return }
-        // 若上一条删除尚未过期，先完成它的原图清理
-        finalizePendingDeletion(removePhoto: true)
-
         let deletedAt = now()
         var next = payload
         next.records.removeAll { $0.id == id }
         next.tombstones.append(Tombstone(id: id, deletedAt: deletedAt))
-        apply(next)
-        changed()
-
+        guard saveChange(next) else { return }
+        finalizePendingDeletion(removePhoto: true)
         pendingUndo = PendingDeletion(record: removed, deletedAt: deletedAt)
         undoExpiryTask = Task {
             try? await Task.sleep(for: .seconds(6))
@@ -127,18 +123,14 @@ final class MovieStore {
     /// 撤销最近一次删除：移除本地墓碑并把 updatedAt 抬高到 deletedAt 之后，保证同步时也能正确恢复
     func undoLastDelete() {
         guard let pending = pendingUndo else { return }
-        undoExpiryTask?.cancel()
-        undoExpiryTask = nil
-        pendingUndo = nil
-
         var restored = pending.record
         restored.updatedAt = max(pending.deletedAt + 1, now())
         var next = payload
         next.tombstones.removeAll { $0.id == restored.id }
         next.records.removeAll { $0.id == restored.id }
         next.records.append(restored)
-        apply(next)
-        changed()
+        guard saveChange(next) else { return }
+        finalizePendingDeletion(removePhoto: false)
         matchMissingPosters()
     }
 
@@ -173,8 +165,8 @@ final class MovieStore {
         return ticketPhotos.load(for: recordID)
     }
 
-    func saveTicketPhoto(_ image: UIImage, for recordID: String) {
-        try? ticketPhotos.save(image, for: recordID)
+    func saveTicketPhoto(_ image: UIImage, for recordID: String) throws {
+        try ticketPhotos.save(image, for: recordID)
         ticketPhotoRevision += 1
     }
 
@@ -192,29 +184,27 @@ final class MovieStore {
     // MARK: - 本地导入
 
     @discardableResult
-    func mergeImported(_ list: [MovieRecord]) -> (added: Int, skipped: Int) {
+    func mergeImported(_ list: [MovieRecord]) throws -> (added: Int, skipped: Int) {
         let result = RecordTransfer.mergeInto(existing: payload.records, incoming: list, now: now())
         if result.added > 0 {
             let liveIDs = Set(result.records.map(\.id))
             var next = payload
             next.records = result.records
             next.tombstones.removeAll { liveIDs.contains($0.id) }
-            apply(next)
-            changed()
+            try persist(next)
             matchMissingPosters()
         }
         return (result.added, result.skipped)
     }
 
-    func replaceImported(_ list: [MovieRecord]) {
+    func replaceImported(_ list: [MovieRecord]) throws {
         let next = RecordTransfer.replacePayload(payload, with: list, now: now())
-        apply(next)
-        changed()
+        try persist(next)
         matchMissingPosters()
     }
 
     @discardableResult
-    func mergeBackup(_ parsed: ParsedImport) -> (added: Int, skipped: Int, posterCount: Int, appliedSettings: Bool) {
+    func mergeBackup(_ parsed: ParsedImport) throws -> (added: Int, skipped: Int, posterCount: Int, appliedSettings: Bool) {
         let result = RecordTransfer.mergeInto(existing: payload.records, incoming: parsed.records, now: now())
         var next = payload
         var didChange = false
@@ -234,8 +224,7 @@ final class MovieStore {
             posterCount = parsed.posters.count
         }
         if didChange {
-            apply(next)
-            changed()
+            try persist(next)
             matchMissingPosters()
         }
         var appliedSettings = false
@@ -246,13 +235,12 @@ final class MovieStore {
         return (result.added, result.skipped, posterCount, appliedSettings)
     }
 
-    func replaceBackup(_ parsed: ParsedImport) {
+    func replaceBackup(_ parsed: ParsedImport) throws {
         var next = RecordTransfer.replacePayload(payload, with: parsed.records, now: now())
         if !parsed.posters.isEmpty {
             next.posters = mergePosterEntries(next.posters, parsed.posters)
         }
-        apply(next)
-        changed()
+        try persist(next)
         matchMissingPosters()
         if let settings = parsed.settings {
             AppBackupBridge.apply(settings)
@@ -279,16 +267,14 @@ final class MovieStore {
         let next = renamingTitle(payload, from: old, to: newTitle, now: now())
         let count = zip(payload.records, next.records).filter { $0.title != $1.title }.count
         guard count > 0 else { return 0 }
-        apply(next)
-        changed()
+        guard saveChange(next) else { return 0 }
         matchMissingPosters()
         return count
     }
 
     /// 手动指定一部片匹配的影片（换海报）；nil 表示不匹配任何影片
     func setPoster(_ match: PosterMatch?, forTitle title: String) {
-        apply(settingPoster(payload, title: title, match: match, now: now()))
-        changed()
+        saveChange(settingPoster(payload, title: title, match: match, now: now()))
     }
 
     /// 打开工具箱等页面时调用；在后台算，几百部片也不卡界面
@@ -313,9 +299,7 @@ final class MovieStore {
         guard count > 0 else { return 0 }
         var next = payload
         next.records = records
-        apply(next)
-        changed()
-        return count
+        return saveChange(next) ? count : 0
     }
 
     // MARK: - Sync
@@ -332,9 +316,8 @@ final class MovieStore {
         do {
             let merged = try await WebDAVClient(config: config).sync(local: payload)
             // 同步期间可能有本地编辑：再与当前本地合并一次，免得被覆盖
-            apply(mergeSyncPayloads(merged, payload))
+            try persist(mergeSyncPayloads(merged, payload), fromSync: true)
             lastSyncedKey = syncPayloadKey(merged)
-            save()
             let date = Date()
             lastSyncDate = date
             UserDefaults.standard.set(date, forKey: Self.lastSyncKey)
@@ -422,22 +405,28 @@ final class MovieStore {
         guard payload.posters[key] == nil else { return }
         var next = payload
         next.posters[key] = PosterEntry(match: match, updatedAt: 0)
-        apply(next)
-        changed()
+        saveChange(next)
     }
 
     // MARK: - Private
 
-    private func apply(_ next: SyncPayload) {
+    @discardableResult
+    private func saveChange(_ next: SyncPayload) -> Bool {
+        do {
+            try persist(next)
+            return true
+        } catch {
+            saveError = error.localizedDescription
+            return false
+        }
+    }
+
+    private func persist(_ next: SyncPayload, fromSync: Bool = false) throws {
+        try local.save(next)
         payload = next
         library = Library(payload: next)
         revision += 1
-    }
-
-    /// 与网页版一致：编辑后防抖 5 秒自动推送
-    private func changed() {
-        save()
-        scheduleAutoSync(after: .seconds(5), force: false)
+        if !fromSync { scheduleAutoSync(after: .seconds(5), force: false) }
     }
 
     private func scheduleAutoSync(after delay: Duration, force: Bool) {
@@ -457,6 +446,5 @@ final class MovieStore {
         }
     }
 
-    private func save() { try? local.save(payload) }
     private func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
 }

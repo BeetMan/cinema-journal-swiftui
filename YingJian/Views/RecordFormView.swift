@@ -31,6 +31,8 @@ struct RecordFormView: View {
     /// 识别用的那张图，和表单对照着看
     @State private var ticketImage: UIImage?
     @State private var saveTicketPhoto = true
+    @State private var saveFailure: String?
+    @State private var pendingPhoto: (draft: MovieRecord, keepOpen: Bool)?
     @State private var didReplacePhoto = false
     @State private var removedExistingPhoto = false
     @State private var loadedExistingPhoto = false
@@ -281,6 +283,23 @@ struct RecordFormView: View {
             } message: { check in
                 let cinema = check.existing.cinema.isEmpty ? "未知影院" : check.existing.cinema
                 Text("已有《\(check.existing.title)》在 \(check.existing.date)（\(cinema)）的观影记录。如果是同一天又看了一场，可以继续添加。")
+            }
+            .alert(
+                pendingPhoto == nil ? "记录未保存" : "记录已保存，票根原图未保存",
+                isPresented: Binding(get: { saveFailure != nil }, set: { if !$0 { saveFailure = nil } })
+            ) {
+                if let pendingPhoto {
+                    Button("重试保存原图") {
+                        savePhoto(pendingPhoto.draft, keepOpen: pendingPhoto.keepOpen)
+                    }
+                    Button("跳过原图", role: .cancel) {
+                        finish(pendingPhoto.draft, keepOpen: pendingPhoto.keepOpen)
+                    }
+                } else {
+                    Button("返回编辑", role: .cancel) {}
+                }
+            } message: {
+                Text(saveFailure ?? "")
             }
             // 换影院时带出这家影院去过的地区（与网页版一致）；没去过的新影院用票上的城市
             .onChange(of: cinema) { _, value in
@@ -723,22 +742,38 @@ struct RecordFormView: View {
     }
 
     private func commit(_ draft: MovieRecord, keepOpen: Bool) {
-        let completed = completing != nil
-        if editing == nil, !completed {
-            let newID = store.add(draft)
-            if saveTicketPhoto, let ticketImage {
-                store.saveTicketPhoto(ticketImage, for: newID)
+        var saved = draft
+        do {
+            if editing == nil, completing == nil {
+                saved.id = try store.add(draft)
+            } else {
+                try store.update(draft)
             }
-        } else {
-            store.update(draft)
-            if didReplacePhoto, let ticketImage {
-                store.saveTicketPhoto(ticketImage, for: draft.id)
-            } else if editing == nil, completed, saveTicketPhoto, let ticketImage {
-                store.saveTicketPhoto(ticketImage, for: draft.id)
-            } else if removedExistingPhoto {
-                store.deleteTicketPhoto(for: draft.id)
-            }
+        } catch {
+            saveFailure = error.localizedDescription
+            return
         }
+        if ticketImage != nil, didReplacePhoto || (editing == nil && saveTicketPhoto) {
+            savePhoto(saved, keepOpen: keepOpen)
+        } else {
+            if removedExistingPhoto { store.deleteTicketPhoto(for: saved.id) }
+            finish(saved, keepOpen: keepOpen)
+        }
+    }
+
+    private func savePhoto(_ draft: MovieRecord, keepOpen: Bool) {
+        do {
+            if let ticketImage { try store.saveTicketPhoto(ticketImage, for: draft.id) }
+            finish(draft, keepOpen: keepOpen)
+        } catch {
+            pendingPhoto = (draft, keepOpen)
+            saveFailure = error.localizedDescription
+        }
+    }
+
+    private func finish(_ draft: MovieRecord, keepOpen: Bool) {
+        pendingPhoto = nil
+        let completed = completing != nil
         // 识别结果被改过的地方记下来，下次认出同样的字直接用改后的写法（只存在本机）
         if let scan {
             var aliases = VisionSettings.aliases
