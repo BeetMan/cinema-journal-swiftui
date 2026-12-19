@@ -61,10 +61,16 @@ struct ContentView: View {
     @State private var undoTrigger = 0
     @State private var screening: Screening?
     @State private var ticketTransition = TicketTransitionController()
+    @State private var safeAreaInsets = EdgeInsets()
     @Namespace private var zoom
 
+    /// iPhone Duo 展开态的右侧状态栏形态：右侧留出较宽安全区、顶部无刘海安全区
+    private var hasTrailingRail: Bool {
+        safeAreaInsets.trailing >= 44 && safeAreaInsets.top < 36
+    }
+
     private var showFAB: Bool {
-        !store.records.isEmpty
+        !store.records.isEmpty && path.isEmpty
     }
 
     var body: some View {
@@ -90,19 +96,6 @@ struct ContentView: View {
                         )
                     }
                 }
-                .overlay(alignment: .bottomTrailing) {
-                    if showFAB {
-                        AddRecordFAB(
-                            onAdd: { sheet = .add },
-                            onPickPhoto: { sheet = .addPhoto },
-                            onScanDocument: { sheet = .addScan }
-                        )
-                        .padding(.trailing, 20)
-                        .padding(.bottom, 16)
-                        .transition(.scale(scale: 0.78).combined(with: .opacity))
-                    }
-                }
-                .animation(.snappy(duration: 0.24), value: showFAB)
                 .background(Palette.background)
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationDestination(for: DetailRoute.self) { route in
@@ -165,11 +158,30 @@ struct ContentView: View {
             .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.4), value: ticketTransition.enterLaunched)
             .animation(.spring(response: 0.36, dampingFraction: 0.9), value: ticketTransition.dismissLaunched)
 
+            if showFAB {
+                AddRecordFAB(
+                    diameter: hasTrailingRail ? 50 : 56,
+                    onAdd: { sheet = .add },
+                    onPickPhoto: { sheet = .addPhoto },
+                    onScanDocument: { sheet = .addScan }
+                )
+                .frame(width: hasTrailingRail ? safeAreaInsets.trailing : nil)
+                .padding(.trailing, hasTrailingRail ? 0 : 20)
+                .padding(.bottom, hasTrailingRail ? 20 : 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                .ignoresSafeArea(.container, edges: hasTrailingRail ? .trailing : [])
+                .allowsHitTesting(ticketTransition.session == nil)
+                .opacity(ticketTransition.session == nil ? 1 : 0)
+                .transition(.scale(scale: 0.78).combined(with: .opacity))
+            }
+
             if let session = ticketTransition.session {
                 TicketDetailPresenter(controller: ticketTransition, session: session)
                     .id(session.id)
             }
         }
+        .animation(.snappy(duration: 0.24), value: showFAB)
+        .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeAreaInsets = $0 }
         .overlay(alignment: .bottom) {
             if let pending = store.pendingUndo, ticketTransition.session == nil {
                 UndoDeleteToast(
@@ -187,7 +199,7 @@ struct ContentView: View {
                     }
                 )
                 .padding(.leading, 16)
-                .padding(.trailing, showFAB ? 88 : 16)
+                .padding(.trailing, showFAB && !hasTrailingRail ? 88 : 16)
                 .padding(.bottom, 18)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
             }
@@ -327,6 +339,7 @@ struct ContentView: View {
 // MARK: - 底部独立添加按钮（FAB）
 
 private struct AddRecordFAB: View {
+    var diameter: CGFloat = 56
     let onAdd: () -> Void
     let onPickPhoto: () -> Void
     let onScanDocument: () -> Void
@@ -340,9 +353,9 @@ private struct AddRecordFAB: View {
             onAdd()
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: 22, weight: .semibold))
+                .font(.system(size: diameter * 0.39, weight: .semibold))
                 .foregroundStyle(colorScheme == .dark ? Color.black.opacity(0.88) : Color.white)
-                .frame(width: 56, height: 56)
+                .frame(width: diameter, height: diameter)
                 .background(
                     Circle()
                         .fill(

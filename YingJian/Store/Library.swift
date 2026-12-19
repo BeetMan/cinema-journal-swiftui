@@ -1,6 +1,41 @@
 import Foundation
 import MovieTrackerCore
 
+struct HeroSlideItem: Identifiable, Equatable {
+    enum Kind: Equatable {
+        case upcoming(isNext: Bool, days: Int)
+        case today
+        case onThisDay(yearsAgo: Int)
+        case thisWeekInHistory(yearsAgo: Int, monthDay: String)
+        case sameMonthInHistory(yearsAgo: Int, month: Int)
+        case memoryNote(year: Int)
+        case firstFilm(year: Int)
+        case randomFlashback(year: Int)
+        case recent(days: Int?)
+    }
+
+    let record: MovieRecord
+    let kind: Kind
+
+    var id: String { record.id }
+}
+
+private struct SplitMix64: RandomNumberGenerator {
+    private var state: UInt64
+
+    init(seed: UInt64) {
+        self.state = seed == 0 ? 0x9E37_79B9_7F4A_7C15 : seed
+    }
+
+    mutating func next() -> UInt64 {
+        state &+= 0x9E37_79B9_7F4A_7C15
+        var z = state
+        z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+        z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+        return z ^ (z >> 31)
+    }
+}
+
 struct YearSection: Identifiable {
     let year: Int
     let records: [MovieRecord]
@@ -172,11 +207,150 @@ struct Library {
         return upcoming.min { $0.days < $1.days }?.record ?? records.first { !$0.isUpcoming }
     }
 
-    /// 宽屏首页的轮播：待看的场次（近的在前），接着是最近看过的，最多 8 张
-    var highlights: [MovieRecord] {
-        let upcoming = records.filter(\.isUpcoming)
-            .sorted { ($0.daysFromToday ?? 0) < ($1.daysFromToday ?? 0) }
-        let past = records.lazy.filter { !$0.isUpcoming }.prefix(8)
-        return Array((upcoming + past).prefix(8))
+    /// 是否存在足够的历史片单可供随机刷新回顾
+    var hasRandomizablePool: Bool {
+        records.filter { !$0.isUpcoming }.count > 1
+    }
+
+    /// 宽屏首页轮播：今日/待看场次 + 历史上的今天/往年同周或同月 + 观影随笔 + 跨年份随机回顾
+    func heroItems(on today: Date = Date(), seed: UInt64 = 0, limit: Int = 5) -> [HeroSlideItem] {
+        guard limit > 0, !records.isEmpty else { return [] }
+
+        let cal = Calendar.current
+        let todayComps = cal.dateComponents([.year, .month, .day], from: today)
+        let todayYear = todayComps.year ?? 0
+        let todayMonth = todayComps.month ?? 0
+        let todayDay = todayComps.day ?? 0
+        let daySeed = UInt64(todayYear * 1000 + todayMonth * 32 + todayDay)
+        var rng = SplitMix64(seed: seed ^ (daySeed &* 0x517C_C1B7_2722_0A95))
+
+        var used = Set<String>()
+        var result: [HeroSlideItem] = []
+
+        func append(_ record: MovieRecord, kind: HeroSlideItem.Kind) {
+            guard result.count < limit, !used.contains(record.id) else { return }
+            used.insert(record.id)
+            result.append(HeroSlideItem(record: record, kind: kind))
+        }
+
+        // 1. 今日场次与未来待看场次（近的在前）
+        let todayFilms = records.filter { $0.daysFromToday == 0 }
+        for r in todayFilms {
+            append(r, kind: .today)
+        }
+
+        let upcoming = records.compactMap { r -> (record: MovieRecord, days: Int)? in
+            guard let d = r.daysFromToday, d > 0 else { return nil }
+            return (r, d)
+        }
+        .sorted {
+            $0.days != $1.days ? $0.days < $1.days : $0.record.title < $1.record.title
+        }
+        for (idx, item) in upcoming.enumerated() {
+            append(item.record, kind: .upcoming(isNext: idx == 0, days: item.days))
+        }
+
+        // 2. 历史上的今天 / 本周 / 本月（仅取往年已看影片）
+        let priorWatched = records.compactMap { r -> (record: MovieRecord, year: Int, month: Int, day: Int?)? in
+            guard !r.isUpcoming, let parts = RecordDate.parts(r.date), parts.year < todayYear else { return nil }
+            return (r, parts.year, parts.month, parts.day)
+        }
+
+        let exactOnThisDay = priorWatched
+            .filter { entry in
+                entry.month == todayMonth && entry.day == todayDay
+            }
+            .sorted { lhs, rhs in
+                lhs.year > rhs.year
+            }
+
+        if !exactOnThisDay.isEmpty {
+            for entry in exactOnThisDay.prefix(2) {
+                append(entry.record, kind: .onThisDay(yearsAgo: todayYear - entry.year))
+            }
+        } else if let refToday = cal.date(from: DateComponents(year: 2024, month: todayMonth, day: todayDay)) {
+            let nearMatches = priorWatched.compactMap { entry -> (record: MovieRecord, year: Int, dist: Int)? in
+                guard let day = entry.day, day > 0,
+                      let refRec = cal.date(from: DateComponents(year: 2024, month: entry.month, day: day)),
+                      let delta = cal.dateComponents([.day], from: refToday, to: refRec).day else { return nil }
+                let dist = min(abs(delta), abs(delta - 366), abs(delta + 366))
+                guard dist > 0, dist <= 3 else { return nil }
+                return (entry.record, entry.year, dist)
+            }
+            .sorted { lhs, rhs in
+                lhs.dist != rhs.dist ? lhs.dist < rhs.dist : lhs.year > rhs.year
+            }
+
+            if let closest = nearMatches.first {
+                append(
+                    closest.record,
+                    kind: .thisWeekInHistory(
+                        yearsAgo: todayYear - closest.year,
+                        monthDay: RecordDate.monthDay(closest.record.date)
+                    )
+                )
+            } else {
+                var sameMonth = priorWatched.filter { $0.month == todayMonth && !used.contains($0.record.id) }
+                if !sameMonth.isEmpty {
+                    sameMonth.shuffle(using: &rng)
+                    let pick = sameMonth[0]
+                    append(pick.record, kind: .sameMonthInHistory(yearsAgo: todayYear - pick.year, month: todayMonth))
+                }
+            }
+        }
+
+        // 3. 观影随笔（避开首页第一排刚看过的 5 部，保留有真实感悟的旧票根）
+        let watched = records.filter { !$0.isUpcoming }
+        let recentFiveIDs = Set(watched.prefix(5).map(\.id))
+        let recentSixIDs = Set(watched.prefix(6).map(\.id))
+
+        if result.count < limit {
+            var noteCandidates = watched.filter { r in
+                !used.contains(r.id)
+                    && !recentFiveIDs.contains(r.id)
+                    && !(r.note?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            }
+            if !noteCandidates.isEmpty {
+                noteCandidates.shuffle(using: &rng)
+                let pick = noteCandidates[0]
+                append(pick, kind: .memoryNote(year: Self.viewingYear(pick)))
+            }
+        }
+
+        // 4. 跨年份随机回顾（优先避开最近 6 部，并尽量每部来自不同年份）
+        if result.count < limit {
+            var primary = watched.filter { !used.contains($0.id) && !recentSixIDs.contains($0.id) }
+            primary.shuffle(using: &rng)
+            var fallback = watched.filter { !used.contains($0.id) && recentSixIDs.contains($0.id) }
+            fallback.shuffle(using: &rng)
+
+            let orderedPool = primary + fallback
+            var seenYears = Set<Int>()
+            // 第一轮：优先不同年份
+            for r in orderedPool where result.count < limit {
+                let y = Self.viewingYear(r)
+                guard !seenYears.contains(y) else { continue }
+                seenYears.insert(y)
+                let kind: HeroSlideItem.Kind = (ordinal(of: r.id) == 1 && records.count >= 10)
+                    ? .firstFilm(year: y)
+                    : .randomFlashback(year: y)
+                append(r, kind: kind)
+            }
+            // 第二轮：记录年份较少时补足剩余席位
+            for r in orderedPool where result.count < limit {
+                let y = Self.viewingYear(r)
+                let kind: HeroSlideItem.Kind = (ordinal(of: r.id) == 1 && records.count >= 10)
+                    ? .firstFilm(year: y)
+                    : .randomFlashback(year: y)
+                append(r, kind: kind)
+            }
+        }
+
+        // 极小片库兜底
+        if result.isEmpty, let featured {
+            result.append(HeroSlideItem(record: featured, kind: .recent(days: featured.daysFromToday)))
+        }
+
+        return result
     }
 }

@@ -15,6 +15,7 @@ struct HomeView: View {
     @State private var pendingDelete: MovieRecord?
     @State private var editing: MovieRecord?
     @State private var tracker = FeedTracker()
+    @State private var heroSeed: UInt64 = UInt64.random(in: 1...UInt64.max)
     /// 内容区宽度，决定一行排几个
     @State private var contentWidth: CGFloat = 0
     /// 导航栏挡住的高度：跨过这条线的那一行算顶部
@@ -106,22 +107,23 @@ struct HomeView: View {
 
     @ViewBuilder
     private func hero(_ library: Library) -> some View {
-        if wide {
-            let slides = library.highlights
-            if !slides.isEmpty {
-                HeroCarousel(slides: slides, library: library, zoom: zoom)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 28)
-            }
-        } else if let featured = library.featured {
-            let source = "featured-\(featured.id)"
-            NavigationLink(value: DetailRoute(recordID: featured.id, sourceID: source)) {
-                FeaturedCard(record: featured, match: library.poster(for: featured))
-            }
-            .buttonStyle(.plain)
-            .zoomSource(source, in: zoom)
+        let items = library.heroItems(seed: heroSeed)
+        if !items.isEmpty {
+            HeroCarousel(
+                items: items,
+                library: library,
+                zoom: zoom,
+                height: wide ? 320 : 214,
+                compact: !wide,
+                canRefresh: library.hasRandomizablePool,
+                onRefresh: {
+                    withAnimation(.smooth(duration: 0.35)) {
+                        heroSeed &+= 0x9E37_79B9_7F4A_7C15
+                    }
+                }
+            )
             .padding(.horizontal, 16)
-            .padding(.top, 24)
+            .padding(.top, wide ? 20 : 18)
         }
     }
 
@@ -317,72 +319,6 @@ private struct Masthead: View {
         }
         .frame(maxWidth: fill ? .infinity : nil, alignment: .leading)
         .contentShape(Rectangle())
-    }
-}
-
-// MARK: - 最近一场
-
-private struct FeaturedCard: View {
-    let record: MovieRecord
-    let match: PosterMatch?
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: 16) {
-            PosterArt(path: match?.poster, title: record.title)
-                .frame(width: 92, height: 138)
-                .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
-                .shadow(color: .black.opacity(0.45), radius: 12, y: 6)
-
-            VStack(alignment: .leading, spacing: 7) {
-                Text(label).eyebrow(Palette.amber)
-                Text(record.title)
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white.opacity(0.72))
-                    .lineLimit(1)
-                if !record.formatTags.isEmpty {
-                    FormatTags(record: record, fontSize: 11)
-                        .padding(.top, 2)
-                }
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(18)
-        .frame(maxWidth: .infinity, minHeight: 196, alignment: .bottomLeading)
-        .background {
-            PosterArt(path: match?.poster, title: record.title)
-                .scaleEffect(1.6)
-                .blur(radius: 30, opaque: true)
-                .overlay(
-                    LinearGradient(
-                        colors: [.black.opacity(0.2), .black.opacity(0.78)],
-                        startPoint: .top, endPoint: .bottom
-                    )
-                )
-        }
-        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        // 背景的海报放大了 1.6 倍，裁剪只管画面不管点按：不限定点按范围的话，
-        // 卡片上方刊头的「家影院」「座城市」会被这张卡抢走
-        .contentShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(.white.opacity(0.08), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.18), radius: 20, y: 10)
-    }
-
-    private var label: String {
-        guard let days = record.daysFromToday else { return "最近一场" }
-        if days > 0 { return "下一场 · \(RecordDate.relative(days: days))" }
-        if days == 0 { return "今天" }
-        return "最近一场 · \(RecordDate.relative(days: days))"
-    }
-
-    private var subtitle: String {
-        [RecordDate.monthDay(record.date), record.cinema].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 }
 
