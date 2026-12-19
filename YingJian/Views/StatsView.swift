@@ -502,7 +502,7 @@ private struct TrendChartCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Text(selectedYear.map { "\($0) 年各月趋势" } ?? "每年观影趋势")
+                Text(verbatim: selectedYear.map { "\($0) 年各月趋势" } ?? "每年观影趋势")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Palette.ink)
                 Spacer(minLength: 8)

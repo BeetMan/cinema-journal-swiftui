@@ -55,7 +55,7 @@ struct TimeScrubber: View {
         }
         .accessibilityElement()
         .accessibilityLabel("时间轴")
-        .accessibilityValue(currentYear.map { "\($0) 年" } ?? "")
+        .accessibilityValue(Text(verbatim: currentYear.map { "\($0) 年" } ?? ""))
         .accessibilityAdjustableAction { direction in
             stepYear(direction == .increment ? 1 : -1)
         }

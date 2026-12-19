@@ -174,7 +174,7 @@ struct SharePreviewSheet: View {
                                 reviewYear = y
                             } label: {
                                 if y == reviewYear {
-                                    Label("\(y) 年", systemImage: "checkmark")
+                                    Label("\(String(y)) 年", systemImage: "checkmark")
                                 } else {
                                     Text(verbatim: "\(y) 年")
                                 }
