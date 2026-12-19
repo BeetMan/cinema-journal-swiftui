@@ -290,13 +290,14 @@ private struct HeroSlide: View {
                     .font(.system(size: 10, weight: .bold))
                 Text(verbatim: meta.text)
                     .font(.system(size: 10.5, weight: .bold))
-                    .tracking(1.1)
+                    .tracking(0.3)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .layoutPriority(1)
                 Spacer(minLength: 6)
                 if let ordinal {
-                    Text(verbatim: "第 \(ordinal) 部")
-                        .font(Typeface.mono(10.5))
+                    Text(verbatim: "第\(ordinal)部")
+                        .font(Typeface.mono(10))
                         .foregroundStyle(.white.opacity(0.55))
                         .fixedSize()
                 }

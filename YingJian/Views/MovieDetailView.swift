@@ -15,11 +15,13 @@ struct MovieDetailPager: View {
 
     @Environment(MovieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var current: String?
     /// 进来时定下的顺序：在这里改了日期、影院，页面也不会跳走
     @State private var frozenIDs: [String]?
     @State private var editing: MovieRecord?
     @State private var sharing: MovieRecord?
+    @State private var screening: Screening?
     @State private var pendingDelete: MovieRecord?
     @State private var deleteOnExit: String?
 
@@ -88,7 +90,7 @@ struct MovieDetailPager: View {
         // 用同步 overlay 叠放导航控件：标准机在顶栏，iPhone Duo 自动归位到右侧侧边栏
         .overlay(alignment: .top) {
             if isOverlay {
-                overlayChrome(ids: ids, record: record)
+                overlayChrome(ids: ids, record: record, library: library)
             }
         }
         // 背景跟着当前这部片平滑过渡，旧图 100% 托底、新图 0 → 1 淡入，中间绝不闪黑
@@ -120,6 +122,15 @@ struct MovieDetailPager: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {
+                        openCoverFlow(startingAt: record, in: library)
+                    } label: {
+                        Image(systemName: "play.rectangle")
+                            .foregroundStyle(Palette.ink)
+                    }
+                    .accessibilityLabel("放映全部")
+                    .disabled(record == nil)
+
+                    Button {
                         sharing = record
                     } label: {
                         Image(systemName: "square.and.arrow.up")
@@ -144,6 +155,9 @@ struct MovieDetailPager: View {
         }
         .sheet(item: $sharing) { record in
             SharePreviewSheet(mode: .ticket(record: record))
+        }
+        .fullScreenCover(item: $screening) { screening in
+            ScreeningView(screening: screening)
         }
         .confirmationDialog(
             "删除这条记录？",
@@ -181,9 +195,9 @@ struct MovieDetailPager: View {
             .accessibilityLabel("第 \(index + 1) 部，共 \(total) 部，左右滑动切换")
     }
 
-    /// 同树呈现时的悬浮控件：普通机放顶栏，iPhone Duo 侧边状态栏形态把返回和编辑图标放到右侧侧栏
+    /// 同树呈现时的悬浮控件：普通机放顶栏，iPhone Duo 侧边状态栏形态把返回、放映、分享和编辑图标放到右侧侧栏
     @ViewBuilder
-    private func overlayChrome(ids: [String], record: MovieRecord?) -> some View {
+    private func overlayChrome(ids: [String], record: MovieRecord?, library: Library) -> some View {
         if hasTrailingRail {
             ZStack(alignment: .topTrailing) {
                 if ids.count > 1, let i = current.flatMap({ ids.firstIndex(of: $0) }) {
@@ -194,25 +208,45 @@ struct MovieDetailPager: View {
                         .padding(.top, 14)
                 }
 
-                // 紧跟 iPhone Duo 右侧状态区下方竖排返回、分享与编辑图标
+                // 紧跟 iPhone Duo 右侧状态区下方：与系统工具栏同直径 48pt、同边距 24pt 的返回圆钮 + 三合一竖胶囊
                 VStack(spacing: 12) {
-                    overlayBackButton(size: 44)
-                    overlayShareButton(record: record, size: 44)
-                    overlayEditButton(record: record, size: 44)
+                    overlayBackButton(size: 48)
+                    VStack(spacing: 2) {
+                        overlayActionIcon("play.rectangle", label: "放映全部", width: 48, height: 48, iconSize: 17, disabled: record == nil) {
+                            openCoverFlow(startingAt: record, in: library)
+                        }
+                        overlayActionIcon("square.and.arrow.up", label: "分享票根", width: 48, height: 48, iconSize: 17, disabled: record == nil) {
+                            sharing = record
+                        }
+                        overlayActionIcon("pencil", label: "编辑", width: 48, height: 48, iconSize: 17, disabled: record == nil) {
+                            editing = record
+                        }
+                    }
+                    .padding(.vertical, 2)
+                    .overlayBarGlass(circle: false)
                 }
-                .frame(width: overlaySafeInsets.trailing)
-                .padding(.top, 166)
+                .padding(.trailing, 24)
+                .padding(.top, sizeClass == .regular ? 124 : 174)
             }
             .opacity(overlayTopBarOpacity)
         } else {
             ZStack {
                 HStack {
-                    overlayBackButton(size: 40)
+                    overlayBackButton(size: 44)
                     Spacer()
-                    HStack(spacing: 10) {
-                        overlayShareButton(record: record, size: 40)
-                        overlayEditButton(record: record, size: 40)
+                    HStack(spacing: 0) {
+                        overlayActionIcon("play.rectangle", label: "放映全部", width: 40, height: 44, iconSize: 16, disabled: record == nil) {
+                            openCoverFlow(startingAt: record, in: library)
+                        }
+                        overlayActionIcon("square.and.arrow.up", label: "分享票根", width: 40, height: 44, iconSize: 16, disabled: record == nil) {
+                            sharing = record
+                        }
+                        overlayActionIcon("pencil", label: "编辑", width: 40, height: 44, iconSize: 16, disabled: record == nil) {
+                            editing = record
+                        }
                     }
+                    .padding(.horizontal, 4)
+                    .overlayBarGlass(circle: false)
                 }
 
                 if ids.count > 1, let i = current.flatMap({ ids.firstIndex(of: $0) }) {
@@ -228,48 +262,48 @@ struct MovieDetailPager: View {
         }
     }
 
+    private func openCoverFlow(startingAt record: MovieRecord?, in library: Library) {
+        let all = library.records
+        guard !all.isEmpty else { return }
+        let start = record.flatMap { rec in all.firstIndex { $0.id == rec.id } } ?? 0
+        screening = Screening(title: "全部", records: all, start: start)
+    }
+
+    private func overlayActionIcon(
+        _ symbol: String,
+        label: String,
+        width: CGFloat,
+        height: CGFloat,
+        iconSize: CGFloat,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: iconSize, weight: .medium))
+                .imageScale(.large)
+                .foregroundStyle(Palette.ink)
+                .frame(width: width, height: height)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .disabled(disabled)
+    }
+
     private func overlayBackButton(size: CGFloat) -> some View {
         Button {
             onOverlayClose?()
         } label: {
             Image(systemName: "chevron.left")
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: size >= 48 ? 18 : 17, weight: .medium))
+                .imageScale(.large)
                 .foregroundStyle(Palette.ink)
                 .frame(width: size, height: size)
                 .overlayBarGlass(circle: true)
         }
         .buttonStyle(.plain)
         .accessibilityLabel("返回")
-    }
-
-    private func overlayShareButton(record: MovieRecord?, size: CGFloat) -> some View {
-        Button {
-            sharing = record
-        } label: {
-            Image(systemName: "square.and.arrow.up")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Palette.ink)
-                .frame(width: size, height: size)
-                .overlayBarGlass(circle: true)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("分享票根")
-        .disabled(record == nil)
-    }
-
-    private func overlayEditButton(record: MovieRecord?, size: CGFloat) -> some View {
-        Button {
-            editing = record
-        } label: {
-            Image(systemName: "pencil")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Palette.ink)
-                .frame(width: size, height: size)
-                .overlayBarGlass(circle: true)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("编辑")
-        .disabled(record == nil)
     }
 
     private func scopeIDs(_ library: Library) -> [String] {

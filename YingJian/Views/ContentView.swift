@@ -160,14 +160,13 @@ struct ContentView: View {
 
             if showFAB {
                 AddRecordFAB(
-                    diameter: hasTrailingRail ? 50 : 56,
+                    diameter: hasTrailingRail ? 48 : 56,
                     onAdd: { sheet = .add },
                     onPickPhoto: { sheet = .addPhoto },
                     onScanDocument: { sheet = .addScan }
                 )
-                .frame(width: hasTrailingRail ? safeAreaInsets.trailing : nil)
-                .padding(.trailing, hasTrailingRail ? 0 : 20)
-                .padding(.bottom, hasTrailingRail ? 20 : 16)
+                .padding(.trailing, hasTrailingRail ? 24 : 20)
+                .padding(.bottom, hasTrailingRail ? 24 : 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .ignoresSafeArea(.container, edges: hasTrailingRail ? .trailing : [])
                 .allowsHitTesting(ticketTransition.session == nil)
@@ -353,7 +352,8 @@ private struct AddRecordFAB: View {
             onAdd()
         } label: {
             Image(systemName: "plus")
-                .font(.system(size: diameter * 0.39, weight: .semibold))
+                .font(.system(size: diameter <= 48 ? 20 : 22, weight: .semibold))
+                .imageScale(.large)
                 .foregroundStyle(colorScheme == .dark ? Color.black.opacity(0.88) : Color.white)
                 .frame(width: diameter, height: diameter)
                 .background(
