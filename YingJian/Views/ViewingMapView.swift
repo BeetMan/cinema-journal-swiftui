@@ -30,6 +30,12 @@ struct ViewingMapView: View {
     @State private var position: MapCameraPosition = .automatic
     @State private var selected: String?
     @State private var isFullscreen = false
+    private enum SheetLevel: Int, CaseIterable {
+        case collapsed, medium, expanded
+    }
+
+    @State private var level: SheetLevel = .medium
+    @GestureState private var drag: CGFloat = 0
     @State private var mapSize: CGSize = .zero
     @State private var points: [String: CLLocationCoordinate2D] = [:]
     @State private var loading = false
@@ -115,15 +121,19 @@ struct ViewingMapView: View {
     private func mapLayout(insets: EdgeInsets) -> some View {
         GeometryReader { proxy in
             let size = proxy.size
-            let wide = size.width > size.height || size.width >= 760
-            let rail = wide ? insets.trailing : 0
-            let panelWidth = wide ? min(380 + rail, size.width * 0.48) : size.width
-            let panelHeight = wide ? size.height : size.height * 0.46
-            let viewport = CGSize(width: wide && !isFullscreen ? size.width - panelWidth : size.width,
-                                  height: wide || isFullscreen ? size.height : size.height - panelHeight)
-            ZStack(alignment: .topLeading) {
+            let collapsed = 68 + insets.bottom
+            let expanded = max(collapsed, size.height - max(insets.top, 54) - 12)
+            let medium = min(expanded, max(collapsed, size.height * 0.46))
+            let stops = [collapsed, medium, expanded]
+            let resting = stops[level.rawValue]
+            let height = min(expanded, max(collapsed, resting - drag))
+            let viewport = CGSize(width: size.width, height: size.height - (isFullscreen ? 0 : min(resting, medium)))
+            let progress = max(0, min(1, (height - medium) / max(1, expanded - medium)))
+            let rail = insets.trailing >= 44 ? insets.trailing * progress : 0
+            ZStack(alignment: .bottom) {
                 map
-                    .frame(width: viewport.width, height: viewport.height)
+                    .frame(width: size.width, height: isFullscreen ? size.height : size.height - min(height, medium) + 22)
+                    .frame(height: size.height, alignment: .top)
                     .task(id: viewport) {
                         guard mapSize != viewport else { return }
                         if mapSize != .zero {
@@ -137,20 +147,36 @@ struct ViewingMapView: View {
                             mapSize = viewport
                         }
                     }
-                panel(bottomInset: insets.bottom)
-                    .padding(.top, wide && rail < 44 ? insets.top : 0)
+                panel(bottomInset: insets.bottom, stops: stops)
                     .padding(.trailing, rail)
-                    .background(Palette.surface)
-                    .frame(width: panelWidth, height: panelHeight)
-                    .offset(x: wide ? size.width - (isFullscreen ? 0 : panelWidth) : 0,
-                            y: wide ? 0 : size.height - (isFullscreen ? 0 : panelHeight))
+                    .frame(width: size.width, height: height, alignment: .top)
+                    .background(Palette.background)
+                    .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22))
+                    .shadow(color: .black.opacity(0.12), radius: 10, y: -3)
+                    .offset(y: isFullscreen ? height + 30 : 0)
                     .allowsHitTesting(!isFullscreen)
                     .accessibilityHidden(isFullscreen)
             }
-            .frame(width: size.width, height: size.height, alignment: .topLeading)
+            .frame(width: size.width, height: size.height)
             .clipped()
             .animation(reduceMotion ? nil : .smooth(duration: 0.38), value: isFullscreen)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: level)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.32), value: drag == 0)
         }
+    }
+
+    private func resizePanel(_ stops: [CGFloat]) -> some Gesture {
+        DragGesture(minimumDistance: 5, coordinateSpace: .global)
+            .updating($drag) { value, translation, _ in
+                translation = value.translation.height
+            }
+            .onEnded { value in
+                let target = stops[level.rawValue] - value.predictedEndTranslation.height
+                let nearest = SheetLevel.allCases.min {
+                    abs(stops[$0.rawValue] - target) < abs(stops[$1.rawValue] - target)
+                }
+                if let nearest { level = nearest }
+            }
     }
 
     private var markedSites: [CinemaSite] {
@@ -216,15 +242,15 @@ struct ViewingMapView: View {
         }
     }
 
-    private func panel(bottomInset: CGFloat) -> some View {
+    private func panel(bottomInset: CGFloat, stops: [CGFloat]) -> some View {
         ZStack {
-            panelContent(nil, bottomInset: bottomInset)
+            panelContent(nil, bottomInset: bottomInset, stops: stops)
                 .opacity(current == nil ? 1 : 0)
                 .offset(x: current == nil || reduceMotion ? 0 : -28)
                 .allowsHitTesting(current == nil)
                 .accessibilityHidden(current != nil)
             if let current {
-                panelContent(current, bottomInset: bottomInset)
+                panelContent(current, bottomInset: bottomInset, stops: stops)
                     .transition(reduceMotion ? .opacity : .opacity.combined(with: .offset(x: 42)))
             }
         }
@@ -232,28 +258,42 @@ struct ViewingMapView: View {
         .clipped()
     }
 
-    private func panelContent(_ city: ViewingCity?, bottomInset: CGFloat) -> some View {
+    private func panelContent(_ city: ViewingCity?, bottomInset: CGFloat, stops: [CGFloat]) -> some View {
         VStack(spacing: 0) {
-            HStack {
-                if let city {
-                    Button("全部城市", systemImage: "chevron.left") { focus(nil) }
-                        .labelStyle(.iconOnly).frame(width: 32, height: 44)
-                    Text(city.name).font(.headline)
-                    Spacer()
-                    Text("\(city.cinemas.count) 家影院 · \(city.visits) 场").font(.subheadline)
-                } else {
-                    Text("\(cities.count) 座城市").font(.headline)
-                    Spacer()
-                    Text("\(cities.reduce(0) { $0 + $1.visits }) 场").font(.subheadline)
+            VStack(spacing: 0) {
+                Button {
+                    level = level == .expanded ? .collapsed : .expanded
+                } label: {
+                    Capsule().fill(Palette.muted.opacity(0.45))
+                        .frame(width: 38, height: 5)
+                        .frame(maxWidth: .infinity).frame(height: 20)
+                        .contentShape(Rectangle())
                 }
-                if loading {
-                    ProgressView().controlSize(.small)
-                } else if cities.contains(where: { points[$0.name] == nil }) {
-                    Button("重新查找城市", systemImage: "arrow.clockwise") { retry += 1 }
-                        .labelStyle(.iconOnly)
+                .buttonStyle(.plain)
+                .accessibilityLabel(level == .expanded ? "收起列表" : "展开列表")
+                HStack {
+                    if let city {
+                        Button("全部城市", systemImage: "chevron.left") { focus(nil) }
+                            .labelStyle(.iconOnly).frame(width: 32, height: 44)
+                        Text(city.name).font(.headline)
+                        Spacer()
+                        Text("\(city.cinemas.count) 家影院 · \(city.visits) 场").font(.subheadline)
+                    } else {
+                        Text("\(cities.count) 座城市").font(.headline)
+                        Spacer()
+                        Text("\(cities.reduce(0) { $0 + $1.visits }) 场").font(.subheadline)
+                    }
+                    if loading {
+                        ProgressView().controlSize(.small)
+                    } else if cities.contains(where: { points[$0.name] == nil }) {
+                        Button("重新查找城市", systemImage: "arrow.clockwise") { retry += 1 }
+                            .labelStyle(.iconOnly)
+                    }
                 }
+                .padding(.horizontal, 18).frame(height: 48)
             }
-            .padding(.horizontal, 18).frame(minHeight: 54)
+            .contentShape(Rectangle())
+            .simultaneousGesture(resizePanel(stops))
             Divider()
             ScrollView {
                 LazyVStack(spacing: 0) {
@@ -285,6 +325,11 @@ struct ViewingMapView: View {
                 .padding(.horizontal, 18)
             }
             .contentMargins(.bottom, bottomInset, for: .scrollContent)
+            .scrollDisabled(level != .expanded)
+            .scrollBounceBehavior(.basedOnSize)
+            .simultaneousGesture(resizePanel(stops), including: level == .expanded ? .subviews : .all)
+            .opacity(level == .collapsed && drag == 0 ? 0 : 1)
+            .accessibilityHidden(level == .collapsed)
         }
         .foregroundStyle(Palette.ink)
         .tint(Palette.ink)
@@ -338,6 +383,7 @@ struct ViewingMapView: View {
 
     private func focus(_ name: String?) {
         if let city = cities.first(where: { $0.name == name }) {
+            if !isFullscreen && level == .expanded { level = .medium }
             overviewCamera = visibleCamera
             locator.loadCached(sites(in: city))
             selected = city.name
