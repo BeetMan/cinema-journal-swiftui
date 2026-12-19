@@ -1,5 +1,6 @@
 import SwiftUI
 import VisionKit
+import MovieTrackerCore
 
 /// 详情页左右滑动的范围
 enum DetailScope: Hashable {
@@ -24,6 +25,7 @@ enum ToolRoute: Hashable {
     case search
     case stats
     case cinemas
+    case viewingMap
     case cinema(String)
     case cinemaMerge
     case titleFix
@@ -113,6 +115,7 @@ struct ContentView: View {
                         switch route {
                         case .search: SearchView(zoom: zoom)
                         case .stats: StatsView(zoom: zoom)
+                        case .viewingMap: ViewingMapView(cities: ViewingCity.grouped(store.records))
                         case .cinemas: CinemaOverviewView()
                         case .cinema(let name): CinemaDetailView(name: name, zoom: zoom)
                         case .cinemaMerge: CinemaMergeView()

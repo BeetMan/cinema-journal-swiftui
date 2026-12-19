@@ -281,7 +281,7 @@ private struct Masthead: View {
         }
     }
 
-    /// 电影数点进去是片名纠错，影院数、城市数点进去是影院总览
+    /// 电影、影院、城市分别进入片名纠错、影院总览和观影地图
     @ViewBuilder
     private func stats(fill: Bool) -> some View {
         NavigationLink(value: ToolRoute.titleFix) {
@@ -294,11 +294,11 @@ private struct Masthead: View {
         }
         .buttonStyle(.plain)
         .accessibilityHint("打开影院总览")
-        NavigationLink(value: ToolRoute.cinemas) {
+        NavigationLink(value: ToolRoute.viewingMap) {
             stat(library.regionCount, "座城市", fill: fill, linked: true)
         }
         .buttonStyle(.plain)
-        .accessibilityHint("打开影院总览")
+        .accessibilityHint("打开观影地图")
     }
 
     private func stat(_ value: Int, _ label: String, fill: Bool, linked: Bool = false) -> some View {
