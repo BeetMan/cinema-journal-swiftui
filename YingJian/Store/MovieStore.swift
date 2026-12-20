@@ -223,6 +223,8 @@ final class MovieStore {
             next.tombstones.removeAll { liveIDs.contains($0.id) }
             didChange = true
         }
+        RecordTransfer.restoreTombstones(parsed.tombstones, into: &next)
+        if next.tombstones != payload.tombstones { didChange = true }
         var posterCount = 0
         if !parsed.posters.isEmpty {
             let mergedPosters = mergePosterEntries(next.posters, parsed.posters)
@@ -246,6 +248,7 @@ final class MovieStore {
 
     func replaceBackup(_ parsed: ParsedImport) throws {
         var next = RecordTransfer.replacePayload(payload, with: parsed.records, now: now())
+        RecordTransfer.restoreTombstones(parsed.tombstones, into: &next)
         next.cinemaCorrections = mergeCorrections(payload.cinemaCorrections, parsed.cinemaCorrections)
         if !parsed.posters.isEmpty {
             next.posters = mergePosterEntries(next.posters, parsed.posters)

@@ -46,7 +46,9 @@ enum AppBackupBridge {
         if let providerID = settings.visionProvider {
             defaults.set(VisionProvider.find(providerID).id, forKey: VisionSettings.providerKey)
         }
-        if let customURL = settings.visionCustomBaseURL {
+        if let customURL = settings.visionCustomBaseURL,
+           VisionSettings.apiKey(for: .custom).isEmpty ||
+            TicketReader.normalizeBaseURL(customURL) == TicketReader.normalizeBaseURL(VisionSettings.customBaseURL) {
             VisionSettings.customBaseURL = customURL
         }
         if let models = settings.visionModels {

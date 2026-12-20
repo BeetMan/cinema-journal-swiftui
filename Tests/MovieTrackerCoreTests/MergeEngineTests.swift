@@ -56,6 +56,17 @@ struct MergeEngineTests {
         #expect(result.records.count == 1)
     }
 
+    @Test func automaticPosterHitUpdatesEmptyRemote() {
+        let empty = SyncPayload(posters: ["A|2026": PosterEntry(match: nil, updatedAt: 0)])
+        let hit = SyncPayload(posters: ["A|2026": PosterEntry(
+            match: PosterMatch(id: 1, poster: "/a.jpg", title: "A", year: 2026), updatedAt: 0
+        )])
+        let merged = mergeSyncPayloads(empty, hit)
+        #expect(merged.posters == hit.posters)
+        #expect(syncPayloadKey(merged) != syncPayloadKey(empty))
+        #expect(mergeSyncPayloads(hit, empty).posters == hit.posters)
+    }
+
     // MARK: - Crypto round-trip
 
     @Test func encryptDecryptRoundTrip() throws {

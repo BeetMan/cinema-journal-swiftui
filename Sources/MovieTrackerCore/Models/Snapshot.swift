@@ -130,6 +130,10 @@ public func snapshotKey(_ s: Snapshot) -> String {
 
 public func syncPayloadKey(_ p: SyncPayload) -> String {
     let locations = p.cinemaCorrections.map { "\($0.key)=\($0.value.updatedAt)" }.sorted().joined(separator: ",")
+    // 自动匹配从空结果变为命中时，时间仍是 0。
+    let posters = p.posters.map { key, entry in
+        "\(key)=\(entry.updatedAt)" + (entry.match == nil ? "?" : "")
+    }.sorted().joined(separator: ",")
     return snapshotKey(Snapshot(schema: p.schema, records: p.records, tombstones: p.tombstones))
-        + "#" + p.posters.map { "\($0.key)=\($0.value.updatedAt)" }.sorted().joined(separator: ",") + "#" + locations
+        + "#" + posters + "#" + locations
 }

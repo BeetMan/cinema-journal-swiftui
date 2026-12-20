@@ -309,7 +309,7 @@ struct SettingsView: View {
         } header: {
             Text("数据备份与导入")
         } footer: {
-            Text("完整备份包含记录、手动校正的影院位置、海报匹配缓存与非敏感偏好设置（不含 API Key 与同步密码）。JSON / CSV 与网页版通用；票根原图仅留在本机")
+            Text("完整备份包含记录、删除标记、手动校正的影院位置、海报匹配缓存与非敏感偏好设置（不含 API Key 与同步密码）。JSON / CSV 与网页版通用；票根原图仅留在本机")
         }
         .listRowBackground(Palette.surface)
     }
@@ -366,7 +366,7 @@ struct SettingsView: View {
             do {
                 let data = try Data(contentsOf: url)
                 let parsed = try RecordTransfer.parse(data: data, fileExtension: url.pathExtension)
-                if parsed.records.isEmpty && parsed.cinemaCorrections.isEmpty && parsed.posters.isEmpty && parsed.settings == nil {
+                if parsed.records.isEmpty && parsed.tombstones.isEmpty && parsed.cinemaCorrections.isEmpty && parsed.posters.isEmpty && parsed.settings == nil {
                     transferNotice = .failure("文件里没有可导入的有效数据")
                 } else {
                     transferNotice = nil

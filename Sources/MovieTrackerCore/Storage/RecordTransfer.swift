@@ -83,6 +83,7 @@ public struct FullBackup: Codable, Equatable, Sendable {
 
 public struct ParsedImport: Equatable, Sendable {
     public let records: [MovieRecord]
+    public let tombstones: [Tombstone]
     public let dropped: Int
     public let cinemaCorrections: CinemaCorrections
     public let posters: PosterEntries
@@ -92,6 +93,7 @@ public struct ParsedImport: Equatable, Sendable {
     public init(
         records: [MovieRecord],
         dropped: Int,
+        tombstones: [Tombstone] = [],
         posters: PosterEntries = [:],
         cinemaCorrections: CinemaCorrections = [:],
         settings: AppBackupSettings? = nil,
@@ -99,6 +101,7 @@ public struct ParsedImport: Equatable, Sendable {
     ) {
         self.records = records
         self.dropped = dropped
+        self.tombstones = tombstones
         self.cinemaCorrections = cinemaCorrections
         self.posters = posters
         self.settings = settings
@@ -213,6 +216,7 @@ public enum RecordTransfer {
         var posters: PosterEntries = [:]
         var settings: AppBackupSettings?
         var isFullBackup = false
+        var tombstones: [Tombstone] = []
 
         if let array = raw as? [Any] {
             rawItems = array
@@ -221,7 +225,11 @@ public enum RecordTransfer {
                 throw RecordTransferError.schemaTooNew(schema)
             }
             if dict["_type"] as? String == FullBackup.formatType {
+                guard dict["version"] as? Int == 1 else { throw RecordTransferError.invalidFormat }
                 isFullBackup = true
+                if let entries = dict["tombstones"] as? [Any] {
+                    tombstones = try JSONDecoder().decode([Tombstone].self, from: JSONSerialization.data(withJSONObject: entries))
+                }
             }
             if let entries = dict["cinemaCorrections"] as? [String: Any] {
                 corrections = try JSONDecoder().decode(CinemaCorrections.self, from: JSONSerialization.data(withJSONObject: entries))
@@ -263,6 +271,7 @@ public enum RecordTransfer {
         return ParsedImport(
             records: sanitized,
             dropped: dropped,
+            tombstones: tombstones,
             posters: posters,
             cinemaCorrections: corrections,
             settings: settings,
@@ -440,6 +449,17 @@ public enum RecordTransfer {
             posters: prev.posters,
             cinemaCorrections: prev.cinemaCorrections
         )
+    }
+
+    /// 手动导入保留本机在用的记录，其余删除标记按最新时间合并。
+    public static func restoreTombstones(_ entries: [Tombstone], into payload: inout SyncPayload) {
+        guard !entries.isEmpty else { return }
+        let live = Set(payload.records.map(\.id))
+        var deleted: [String: Int64] = [:]
+        for t in payload.tombstones + entries where !live.contains(t.id) {
+            deleted[t.id] = max(deleted[t.id] ?? 0, t.deletedAt)
+        }
+        payload.tombstones = deleted.map { Tombstone(id: $0.key, deletedAt: $0.value) }.sorted { $0.id < $1.id }
     }
 
     // MARK: - 内部工具

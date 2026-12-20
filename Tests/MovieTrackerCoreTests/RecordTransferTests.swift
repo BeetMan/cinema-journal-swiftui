@@ -180,7 +180,7 @@ import Testing
             ignoredMatchReviews: ["e|f"],
             ticketAliases: aliases
         )
-        let payload = SyncPayload(schema: schemaVersion, records: sample, tombstones: [], posters: posters)
+        let payload = SyncPayload(schema: schemaVersion, records: sample, tombstones: [Tombstone(id: "gone", deletedAt: 35)], posters: posters)
         let data = try RecordTransfer.exportFullBackup(
             payload: payload,
             settings: settings,
@@ -192,5 +192,9 @@ import Testing
         #expect(parsed.records == sample)
         #expect(parsed.posters == posters)
         #expect(parsed.settings == settings)
+        #expect(parsed.tombstones == payload.tombstones)
+        var current = SyncPayload(records: sample, tombstones: [Tombstone(id: "gone", deletedAt: 10)])
+        RecordTransfer.restoreTombstones(parsed.tombstones + [Tombstone(id: sample[0].id, deletedAt: 50)], into: &current)
+        #expect(current.tombstones == payload.tombstones)
     }
 }
