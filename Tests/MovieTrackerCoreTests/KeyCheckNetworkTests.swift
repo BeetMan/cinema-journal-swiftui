@@ -4,7 +4,7 @@ import Testing
 
 /// 假的网络：按请求返回预设的状态码和内容，不连真的服务器
 final class StubProtocol: URLProtocol {
-    nonisolated(unsafe) static var handler: ((URLRequest, Data?) -> (Int, String))?
+    nonisolated(unsafe) static var handler: ((URLRequest, Data?) -> (Int, String, [String: String]))?
     nonisolated(unsafe) static var requests: [(URLRequest, Data?)] = []
 
     override class func canInit(with request: URLRequest) -> Bool { true }
@@ -13,8 +13,8 @@ final class StubProtocol: URLProtocol {
     override func startLoading() {
         let body = request.httpBody ?? request.httpBodyStream.map(Self.read)
         Self.requests.append((request, body))
-        let (status, text) = Self.handler?(request, body) ?? (500, "")
-        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+        let (status, text, headers) = Self.handler?(request, body) ?? (500, "", [:])
+        let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(text.utf8))
         client?.urlProtocolDidFinishLoading(self)
@@ -23,6 +23,13 @@ final class StubProtocol: URLProtocol {
     override func stopLoading() {}
 
     static func session(_ handler: @escaping (URLRequest, Data?) -> (Int, String)) -> URLSession {
+        sessionWithHeaders { request, body in
+            let (status, text) = handler(request, body)
+            return (status, text, [:])
+        }
+    }
+
+    static func sessionWithHeaders(_ handler: @escaping (URLRequest, Data?) -> (Int, String, [String: String])) -> URLSession {
         self.handler = handler
         requests = []
         let config = URLSessionConfiguration.ephemeral

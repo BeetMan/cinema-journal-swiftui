@@ -146,6 +146,6 @@ mergeSyncedAPIKeys(a, b):
    - 404 → 视为空快照
    - 200 → 解密 → 解析为 SyncPayload
 3. `mergeSyncPayloads(remote, local)` → merged
-4. 若合并结果与远端相同，跳过写入。否则加密后 `PUT`，首次创建使用 `If-None-Match: *`，更新时使用 `If-Match` 和下载时取得的强 ETag。已有文件缺少强 ETag 时停止覆盖。
+4. 若合并结果与远端相同，跳过写入。否则加密后 `PUT`，首次创建使用 `If-None-Match: *`，更新时使用 `If-Match` 和下载时取得的强 ETag。仅对坚果云（`dav.jianguoyun.com`）接受单个无引号的版本号，原样作为 `If-Match` 的值，不补引号。已有文件的版本号缺失、为弱标签、通配符或多个标签时停止覆盖。
 5. 若收到 412，从下载开始重新合并，最多尝试三次。
 6. 合并同步期间的本地修改。仅在本机启用 Key 同步时应用对应的 Key。

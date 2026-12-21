@@ -15,7 +15,7 @@ public enum WebDAVError: LocalizedError {
         case .notFound: "远端文件不存在"
         case .httpError(let status): "WebDAV 请求失败（HTTP \(status)）"
         case .badURL: "WebDAV 地址格式不正确"
-        case .missingVersion: "网盘未返回强 ETag，已停止覆盖远端文件"
+        case .missingVersion: "网盘未返回可用于更新的 ETag，已停止覆盖远端文件"
         case .conflict: "其他设备正在更新观影记录，请稍后重新同步"
         }
     }
@@ -23,9 +23,11 @@ public enum WebDAVError: LocalizedError {
 
 public struct WebDAVClient: Sendable {
     private let config: SyncConfig
+    private let session: URLSession
 
-    public init(config: SyncConfig) {
+    public init(config: SyncConfig, session: URLSession = .shared) {
         self.config = config
+        self.session = session
     }
 
     // MARK: - Public
@@ -44,9 +46,7 @@ public struct WebDAVClient: Sendable {
                 if syncPayloadKey(merged) == syncPayloadKey(remote) {
                     return merged
                 }
-                guard let etag = file.etag, etag.hasPrefix("\""), etag.hasSuffix("\"") else {
-                    throw WebDAVError.missingVersion
-                }
+                guard let etag = file.etag else { throw WebDAVError.missingVersion }
                 tag = etag
             } else {
                 merged = local
@@ -67,7 +67,7 @@ public struct WebDAVClient: Sendable {
         var req = URLRequest(url: url)
         req.httpMethod = "MKCOL"
         req.setValue(authHeader(), forHTTPHeaderField: "Authorization")
-        let (_, resp) = try await URLSession.shared.data(for: req)
+        let (_, resp) = try await session.data(for: req)
         let code = httpStatus(resp)
         // 201 = created, 405 = already exists — both OK
         guard code == 201 || code == 405 || code == 409 else { throw WebDAVError.httpError(code) }
@@ -79,11 +79,22 @@ public struct WebDAVClient: Sendable {
         req.httpMethod = "GET"
         req.cachePolicy = .reloadIgnoringLocalCacheData
         req.setValue(authHeader(), forHTTPHeaderField: "Authorization")
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await session.data(for: req)
         let code = httpStatus(resp)
         if code == 404 { return nil }
         guard code == 200 else { throw WebDAVError.httpError(code) }
-        return (String(decoding: data, as: UTF8.self), (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag"))
+        let etag = (resp as? HTTPURLResponse)?.value(forHTTPHeaderField: "ETag")
+        return (String(decoding: data, as: UTF8.self), Self.updateTag(etag, host: url.host))
+    }
+
+    private static func updateTag(_ value: String?, host: String?) -> String? {
+        guard let tag = value?.trimmingCharacters(in: CharacterSet(charactersIn: " \t")) else { return nil }
+        if tag.wholeMatch(of: #/"[\x21\x23-\x7E\x80-\xFF]*"/#) != nil { return tag }
+        // 坚果云的裸 ETag 必须原样回传，补引号会导致 If-Match 不匹配。
+        guard host?.lowercased() == "dav.jianguoyun.com",
+              !tag.lowercased().hasPrefix("w/"),
+              tag.wholeMatch(of: #/[a-zA-Z0-9._~+/=-]+/#) != nil else { return nil }
+        return tag
     }
 
     private func put(path: String, body: String, tag: String?) async throws -> Bool {
@@ -94,7 +105,7 @@ public struct WebDAVClient: Sendable {
         req.setValue(authHeader(), forHTTPHeaderField: "Authorization")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data(body.utf8)
-        let (_, resp) = try await URLSession.shared.data(for: req)
+        let (_, resp) = try await session.data(for: req)
         let code = httpStatus(resp)
         if code == 412 { return false }
         guard (200..<300).contains(code) else { throw WebDAVError.httpError(code) }
