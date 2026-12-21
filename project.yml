@@ -39,7 +39,7 @@ targets:
         INFOPLIST_FILE: YingJian/Info.plist
         CODE_SIGN_STYLE: Automatic
         CODE_SIGN_ENTITLEMENTS: YingJian/YingJian.entitlements
-        # 临时图标，由 scripts/placeholder-icon.swift 生成
+        # 正式应用图标（浅色 / 深色 / 着色），由 scripts/generate-app-icon.swift 生成
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
     info:
       path: YingJian/Info.plist
