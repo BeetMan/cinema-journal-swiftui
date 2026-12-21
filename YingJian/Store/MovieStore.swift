@@ -326,6 +326,7 @@ final class MovieStore {
     func saveSyncConfig(_ config: SyncConfig) throws {
         let accountChanged = syncConfig?.url != config.url || syncConfig?.username != config.username
         let resetKeys = accountChanged || syncConfig?.syncAPIKeys != config.syncAPIKeys
+        let invalidateSync = resetKeys || syncConfig?.passphrase != config.passphrase
         var next = payload
         if resetKeys {
             if config.syncAPIKeys {
@@ -339,7 +340,7 @@ final class MovieStore {
         do {
             try configStore.save(config)
         } catch {
-            if keysChanged { try local.save(payload) }
+            if keysChanged { try? local.save(payload) }
             throw error
         }
         syncConfig = config
@@ -347,13 +348,13 @@ final class MovieStore {
             lastSyncDate = nil
             UserDefaults.standard.removeObject(forKey: Self.lastSyncKey)
         }
-        if !config.autoSync || resetKeys { autoSyncTask?.cancel() }
-        if resetKeys {
+        if !config.autoSync || invalidateSync { autoSyncTask?.cancel() }
+        if invalidateSync {
             activeSync?.cancel()
             lastSyncedKey = nil
             lastAutoPull = nil
             syncError = nil
-            payload = next
+            if keysChanged { payload = next }
             scheduleAutoSync(after: .seconds(5), force: false)
         }
     }
@@ -431,7 +432,7 @@ final class MovieStore {
             }
             if let next { try persist(next, fromSync: fromSync) }
         } catch {
-            for (item, old) in saved { try write(old, to: item) }
+            for (item, old) in saved { try? write(old, to: item) }
             throw error
         }
         if tmdb != tmdbKey {
