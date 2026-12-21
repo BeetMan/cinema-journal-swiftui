@@ -230,36 +230,56 @@ struct MovieDetailPager: View {
             }
             .opacity(overlayTopBarOpacity)
         } else {
-            ZStack {
-                HStack {
-                    overlayBackButton(size: 44)
-                    Spacer()
-                    HStack(spacing: 0) {
-                        overlayActionIcon("play.rectangle", label: "放映全部", width: 40, height: 44, iconSize: 16, disabled: record == nil) {
-                            openCoverFlow(startingAt: record, in: library)
-                        }
-                        overlayActionIcon("square.and.arrow.up", label: "分享票根", width: 40, height: 44, iconSize: 16, disabled: record == nil) {
-                            sharing = record
-                        }
-                        overlayActionIcon("pencil", label: "编辑", width: 40, height: 44, iconSize: 16, disabled: record == nil) {
-                            editing = record
-                        }
-                    }
-                    .padding(.horizontal, 4)
-                    .overlayBarGlass(circle: false)
+            let actionPill = HStack(spacing: 11) {
+                overlayActionIcon("play.rectangle", label: "放映全部", width: 44, height: 44, iconSize: 17, disabled: record == nil) {
+                    openCoverFlow(startingAt: record, in: library)
                 }
-
-                if ids.count > 1, let i = current.flatMap({ ids.firstIndex(of: $0) }) {
-                    pagePill(index: i, total: ids.count)
+                overlayActionIcon("square.and.arrow.up", label: "分享票根", width: 44, height: 44, iconSize: 17, disabled: record == nil) {
+                    sharing = record
+                }
+                overlayActionIcon("pencil", label: "编辑", width: 44, height: 44, iconSize: 17, disabled: record == nil) {
+                    editing = record
                 }
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 2)
+            .overlayBarGlass(circle: false)
+
+            Group {
+                if sizeClass == .compact {
+                    // 窄屏与系统 NavigationStack 顶栏一致：页码紧跟返回钮，避免与加宽后的三图标胶囊碰撞
+                    HStack(spacing: 16) {
+                        overlayBackButton(size: 44)
+                        if ids.count > 1, let i = current.flatMap({ ids.firstIndex(of: $0) }) {
+                            pagePill(index: i, total: ids.count)
+                        }
+                        Spacer(minLength: 8)
+                        actionPill
+                    }
+                } else {
+                    ZStack {
+                        HStack {
+                            overlayBackButton(size: 44)
+                            Spacer()
+                            actionPill
+                        }
+                        if ids.count > 1, let i = current.flatMap({ ids.firstIndex(of: $0) }) {
+                            pagePill(index: i, total: ids.count)
+                        }
+                    }
+                }
+            }
+            .padding(.horizontal, overlayHorizontalPadding)
             .padding(.leading, overlaySafeInsets.leading)
             .padding(.trailing, overlaySafeInsets.trailing)
-            .frame(height: TicketTransitionController.overlayTopBarHeight)
+            .frame(height: 44)
             .padding(.top, overlaySafeInsets.top)
             .opacity(overlayTopBarOpacity)
         }
+    }
+
+    private var overlayHorizontalPadding: CGFloat {
+        if #available(iOS 26.0, *) { return 20 }
+        return 16
     }
 
     private func openCoverFlow(startingAt record: MovieRecord?, in library: Library) {
