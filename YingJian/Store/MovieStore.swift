@@ -10,7 +10,8 @@ final class MovieStore {
     /// 排序、分组、序号、海报查找；payload 每次变化时重建
     private(set) var library: Library
     private(set) var syncConfig: SyncConfig?
-    private(set) var isSyncing = false
+    private var activeSync: Task<SyncPayload, Error>?
+    var isSyncing: Bool { activeSync != nil }
     private(set) var lastSyncDate: Date?
     private(set) var syncError: Error?
 
@@ -59,12 +60,15 @@ final class MovieStore {
     var saveError: String?
 
     init() throws {
-        let loaded = try local.load()
+        let config = configStore.load()
+        let tmdb = tmdbKeyItem.read().flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let omdb = omdbKeyItem.read().flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        let loaded = try local.load(syncAPIKeys: config?.syncAPIKeys == true, tmdbKey: tmdb, omdbKey: omdb)
         payload = loaded
         library = Library(payload: loaded)
-        syncConfig = configStore.load()
-        tmdbKey = tmdbKeyItem.read().flatMap { String(data: $0, encoding: .utf8) } ?? ""
-        omdbKey = omdbKeyItem.read().flatMap { String(data: $0, encoding: .utf8) } ?? ""
+        syncConfig = config
+        tmdbKey = tmdb
+        omdbKey = omdb
         lastSyncDate = UserDefaults.standard.object(forKey: Self.lastSyncKey) as? Date
         cinemaLocator.pruneCache(keeping: CinemaSite.all(in: loaded.records))
     }
@@ -234,16 +238,8 @@ final class MovieStore {
             }
             posterCount = parsed.posters.count
         }
-        if didChange {
-            try persist(next)
-            matchMissingPosters()
-        }
-        var appliedSettings = false
-        if let settings = parsed.settings {
-            AppBackupBridge.apply(settings)
-            appliedSettings = true
-        }
-        return (result.added, result.skipped, posterCount, appliedSettings)
+        try persistBackup(didChange ? next : nil, settings: parsed.settings)
+        return (result.added, result.skipped, posterCount, parsed.settings != nil)
     }
 
     func replaceBackup(_ parsed: ParsedImport) throws {
@@ -253,11 +249,12 @@ final class MovieStore {
         if !parsed.posters.isEmpty {
             next.posters = mergePosterEntries(next.posters, parsed.posters)
         }
-        try persist(next)
-        matchMissingPosters()
-        if let settings = parsed.settings {
-            AppBackupBridge.apply(settings)
-        }
+        try persistBackup(next, settings: parsed.settings)
+    }
+
+    private func persistBackup(_ next: SyncPayload?, settings: AppBackupSettings?) throws {
+        try saveAPIKeys(tmdb: settings?.importedTMDBKey, omdb: settings?.importedOMDbKey, into: next)
+        if let settings { AppBackupBridge.apply(settings) }
     }
 
     // MARK: - 整理（只改已有字段，各版本照常同步）
@@ -327,27 +324,65 @@ final class MovieStore {
     // MARK: - Sync
 
     func saveSyncConfig(_ config: SyncConfig) throws {
-        try configStore.save(config)
+        let accountChanged = syncConfig?.url != config.url || syncConfig?.username != config.username
+        let resetKeys = accountChanged || syncConfig?.syncAPIKeys != config.syncAPIKeys
+        var next = payload
+        if resetKeys {
+            if config.syncAPIKeys {
+                next.seedAPIKeys(tmdb: tmdbKey, omdb: omdbKey)
+            } else {
+                next.apiKeys = nil
+            }
+        }
+        let keysChanged = next.apiKeys != payload.apiKeys
+        if keysChanged { try local.save(next) }
+        do {
+            try configStore.save(config)
+        } catch {
+            if keysChanged { try local.save(payload) }
+            throw error
+        }
         syncConfig = config
+        if accountChanged {
+            lastSyncDate = nil
+            UserDefaults.standard.removeObject(forKey: Self.lastSyncKey)
+        }
+        if !config.autoSync || resetKeys { autoSyncTask?.cancel() }
+        if resetKeys {
+            activeSync?.cancel()
+            lastSyncedKey = nil
+            lastAutoPull = nil
+            syncError = nil
+            payload = next
+            scheduleAutoSync(after: .seconds(5), force: false)
+        }
     }
 
     func syncNow() async {
         guard let config = syncConfig, !isSyncing else { return }
-        isSyncing = true
-        defer { isSyncing = false }
+        let request = Task { [payload] in try await WebDAVClient(config: config).sync(local: payload) }
+        activeSync = request
+        defer { activeSync = nil }
         do {
-            let merged = try await WebDAVClient(config: config).sync(local: payload)
-            // 同步期间可能有本地编辑：再与当前本地合并一次，免得被覆盖
-            try persist(mergeSyncPayloads(merged, payload), fromSync: true)
+            var merged = try await request.value
+            guard !request.isCancelled else { return }
+            // 网盘保留其他设备上传的 Key；本机关闭同步时不留副本。
+            if !config.syncAPIKeys { merged.apiKeys = nil }
+            let final = mergeSyncPayloads(merged, payload)
+            try persistKeys(
+                tmdb: final.apiKeys?.tmdb?.value ?? tmdbKey,
+                omdb: final.apiKeys?.omdb?.value ?? omdbKey,
+                into: final, fromSync: true
+            )
             lastSyncedKey = syncPayloadKey(merged)
             let date = Date()
             lastSyncDate = date
             UserDefaults.standard.set(date, forKey: Self.lastSyncKey)
             syncError = nil
         } catch {
+            guard !request.isCancelled else { return }
             syncError = error
         }
-        // 别的设备新加的影片可能还没海报
         matchMissingPosters()
     }
 
@@ -360,32 +395,57 @@ final class MovieStore {
         scheduleAutoSync(after: .zero, force: true)
     }
 
+    // MARK: - TMDB / OMDb
+
+    func saveAPIKeys(tmdb: String? = nil, omdb: String? = nil, into imported: SyncPayload? = nil) throws {
+        let newTMDB = tmdb?.trimmingCharacters(in: .whitespacesAndNewlines) ?? tmdbKey
+        let newOMDb = omdb?.trimmingCharacters(in: .whitespacesAndNewlines) ?? omdbKey
+        let changed = newTMDB != tmdbKey || newOMDb != omdbKey
+        guard changed || imported != nil else { return }
+        var next = imported
+        if changed && syncConfig?.syncAPIKeys == true {
+            var updated = imported ?? payload
+            var keys = updated.apiKeys ?? SyncedAPIKeys()
+            if newTMDB != tmdbKey { keys.tmdb = SyncedAPIKey(value: newTMDB, updatedAt: now()) }
+            if newOMDb != omdbKey { keys.omdb = SyncedAPIKey(value: newOMDb, updatedAt: now()) }
+            updated.apiKeys = keys
+            next = updated
+        }
+        let needsPosters = newTMDB != tmdbKey || imported != nil
+        try persistKeys(tmdb: newTMDB, omdb: newOMDb, into: next)
+        if needsPosters { matchMissingPosters() }
+    }
+
+    private func persistKeys(tmdb: String, omdb: String, into next: SyncPayload?, fromSync: Bool = false) throws {
+        func write(_ value: String, to item: KeychainItem) throws {
+            if value.isEmpty { try item.delete() }
+            else { try item.write(Data(value.utf8)) }
+        }
+
+        // 所有写入都成功才更新内存，失败后仍可重试同一份输入。
+        var saved: [(KeychainItem, String)] = []
+        do {
+            for (item, old, new) in [(tmdbKeyItem, tmdbKey, tmdb), (omdbKeyItem, omdbKey, omdb)] where old != new {
+                try write(new, to: item)
+                saved.append((item, old))
+            }
+            if let next { try persist(next, fromSync: fromSync) }
+        } catch {
+            for (item, old) in saved { try write(old, to: item) }
+            throw error
+        }
+        if tmdb != tmdbKey {
+            tmdbKey = tmdb
+            posterError = nil
+            if tmdb.isEmpty { clearPosterQueue() }
+        }
+        if omdb != omdbKey {
+            omdbKey = omdb
+            filmInfo.omdbKeyChanged()
+        }
+    }
+
     // MARK: - Posters
-
-    func saveTMDBKey(_ key: String) throws {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != tmdbKey else { return }
-        if trimmed.isEmpty {
-            tmdbKeyItem.delete()
-        } else {
-            try tmdbKeyItem.write(Data(trimmed.utf8))
-        }
-        tmdbKey = trimmed
-        posterError = nil
-        matchMissingPosters()
-    }
-
-    func saveOMDbKey(_ key: String) throws {
-        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != omdbKey else { return }
-        if trimmed.isEmpty {
-            omdbKeyItem.delete()
-        } else {
-            try omdbKeyItem.write(Data(trimmed.utf8))
-        }
-        omdbKey = trimmed
-        filmInfo.omdbKeyChanged()
-    }
 
     /// 给缺海报的影片排队搜索（同时最多 3 个请求，与网页版一致）；没填 Key 或 Key 无效时不动作
     func matchMissingPosters() {
@@ -398,25 +458,31 @@ final class MovieStore {
         pumpPosterQueue()
     }
 
+    private func clearPosterQueue() {
+        for queued in posterQueue { matchingPosterKeys.remove(queued.key) }
+        posterQueue.removeAll()
+    }
+
     private func pumpPosterQueue() {
         while posterWorkers < 3, !posterQueue.isEmpty {
             let job = posterQueue.removeFirst()
-            let client = TMDBClient(apiKey: tmdbKey)
+            let key = tmdbKey
+            let client = TMDBClient(apiKey: key)
             posterWorkers += 1
             Task {
                 do {
                     let candidates = try await client.search(title: job.title, year: job.year)
                     setAutoPoster(pickBestPoster(candidates), for: job.key)
-                } catch TMDBError.invalidAPIKey {
-                    for queued in posterQueue { matchingPosterKeys.remove(queued.key) }
-                    posterQueue.removeAll()
+                } catch TMDBError.invalidAPIKey where key == tmdbKey {
+                    clearPosterQueue()
                     posterError = .invalidAPIKey
                 } catch {
                     // 网络等错误不写入，下次打开时再试（与网页版一致）
                 }
                 posterWorkers -= 1
                 matchingPosterKeys.remove(job.key)
-                pumpPosterQueue()
+                if key != tmdbKey { matchMissingPosters() }
+                else { pumpPosterQueue() }
             }
         }
     }
@@ -463,11 +529,21 @@ final class MovieStore {
                 return
             }
             guard force || syncPayloadKey(payload) != lastSyncedKey else { return }
-            // 开始同步后不再可取消：同步中途的编辑只排下一轮，不打断这一轮
+            // 同步中途的编辑只排下一轮，不打断这一轮
             autoSyncTask = nil
             await syncNow()
         }
     }
 
     private func now() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+}
+
+extension AppBackupSettings {
+    var importedTMDBKey: String? { nonemptyKey(tmdbKey) }
+    var importedOMDbKey: String? { nonemptyKey(omdbKey) }
+
+    private func nonemptyKey(_ key: String?) -> String? {
+        guard let value = key?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        return value
+    }
 }

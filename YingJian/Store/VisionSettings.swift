@@ -71,7 +71,7 @@ enum VisionSettings {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed != apiKey(for: provider) else { return }
         if trimmed.isEmpty {
-            keyItem(provider).delete()
+            try keyItem(provider).delete()
         } else {
             try keyItem(provider).write(Data(trimmed.utf8))
         }

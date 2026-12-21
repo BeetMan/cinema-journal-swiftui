@@ -1,6 +1,6 @@
 # 同步协议规范
 
-**版本：** schema 4（无影院校正时沿用 schema 3）
+**版本：** schema 5（无 `apiKeys` 时回退为 schema 4；同时无影院校正时沿用 schema 3）
 **参考实现：** `movie-tracker`（TypeScript）→ `src/lib/records.ts`
 
 ---
@@ -33,11 +33,15 @@ WebDAV 服务器上只有一个文件：
 
 ```json
 {
-  "schema": 4,
+  "schema": 5,
   "records": [ <MovieRecord>, ... ],
   "tombstones": [ <Tombstone>, ... ],
   "posters": { "<title|year>": <PosterEntry>, ... },
-  "cinemaCorrections": { "<城市>\n<影院名>": <CinemaCorrection>, ... }
+  "cinemaCorrections": { "<城市>\n<影院名>": <CinemaCorrection>, ... },
+  "apiKeys": {
+    "tmdb": { "value": "<TMDB API Key>", "updatedAt": 1700000000000 },
+    "omdb": { "value": "<OMDb API Key>", "updatedAt": 1700000000000 }
+  }
 }
 ```
 
@@ -96,7 +100,25 @@ WebDAV 服务器上只有一个文件：
 
 键由记录的城市和影院名以换行符分隔。坐标来自 MapKit，地址可留空。仅保存用户确认的地图候选或手动标点。恢复自动匹配时省略 `location`，保留毫秒时间戳，防止旧设备恢复已经清除的位置。按键合并，较新的校正生效，时间相同保留远端值。
 
-旧快照缺少 `cinemaCorrections` 时视为空。存在校正或清除记录时写入 schema 4，旧版客户端读取后中止同步。普通 JSON 和 CSV 仅包含观影记录。
+旧快照缺少 `cinemaCorrections` 时视为空。有校正或清除记录时至少使用 schema 4，旧版客户端读取后中止同步。普通 JSON 和 CSV 仅包含观影记录。
+
+### SyncedAPIKeys（可选，schema 5）
+
+```json
+{
+  "tmdb": { "value": "<Key 或空串>", "updatedAt": 1700000000000 },
+  "omdb": { "value": "<Key 或空串>", "updatedAt": 1700000000000 }
+}
+```
+
+- 「同步 TMDB / OMDb Key」默认关闭。同步时保留远端现有的 `apiKeys`，本机不保存收到的 Key，也不上传本机 Key。云端 AI 识别 Key、WebDAV 密码和加密口令始终不参与同步。
+- 开启时以本机非空 Key 和 `updatedAt: 0` 参与合并，空值跳过。更换 WebDAV 地址或用户名后，旧账号的同步时间戳和清空标记不再沿用。
+- 启用同步后，编辑和导入只为实际改变的 Key 更新时间戳。主动清空时保留 `value: ""` 和清空时间，以便其他设备同步删除。
+- 有任一 Key 或清空标记时使用 schema 5，旧版客户端读取后中止同步。没有这些字段时按影院校正情况回退到 schema 4 或 3。
+
+### 完整离线备份
+
+两端共用 `yingjian-backup` 版本 1。备份使用 schema 3 或 4，省略顶层 `apiKeys`。本机非空的 TMDB 和 OMDb Key 以明文分别写入 `settings.tmdbKey`、`settings.omdbKey`，与同步开关无关。合并和替换均只恢复文件中非空的 Key。备份不含云端 AI 识别 Key、WebDAV 密码和加密口令。
 
 ## 合并规则
 
@@ -109,9 +131,13 @@ mergeSnapshots(a, b):
 mergePosterEntries(a, b):
   同一 key 取 updatedAt 最大的一方
   updatedAt 相同时：match 非 null 的一方胜出
+
+mergeSyncedAPIKeys(a, b):
+  tmdb / omdb 各自取 updatedAt 最大的一方
+  updatedAt 相同时：value 非空的一方胜出；均非空或均为空时取 a（远端）
 ```
 
-远端快照作为第一个参数，海报和影院校正在时间相同时沿用远端结果。
+远端快照作为第一个参数，海报、影院校正和 API Key 在时间相同时沿用远端结果。
 
 ## 同步流程
 
@@ -120,5 +146,6 @@ mergePosterEntries(a, b):
    - 404 → 视为空快照
    - 200 → 解密 → 解析为 SyncPayload
 3. `mergeSyncPayloads(remote, local)` → merged
-4. 若 merged ≠ remote（内容指纹变化）→ 加密 → `PUT`
-5. 更新本地存储为 merged
+4. 若合并结果与远端相同，跳过写入。否则加密后 `PUT`，首次创建使用 `If-None-Match: *`，更新时使用 `If-Match` 和下载时取得的强 ETag。已有文件缺少强 ETag 时停止覆盖。
+5. 若收到 412，从下载开始重新合并，最多尝试三次。
+6. 合并同步期间的本地修改。仅在本机启用 Key 同步时应用对应的 Key。

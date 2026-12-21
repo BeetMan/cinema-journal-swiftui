@@ -13,10 +13,12 @@ struct SettingsView: View {
     @AppStorage(VisionSettings.providerKey) private var visionProviderID = VisionProvider.deepseek.id
 
     @State private var path: [Route]
-    @State private var tmdbKey = ""
+    @State private var tmdbDraft: String?
+    private var tmdbKey: String { tmdbDraft ?? store.tmdbKey }
     @State private var keyError: Error?
     @State private var tmdbCheck: KeyCheck = .idle
-    @State private var omdbKey = ""
+    @State private var omdbDraft: String?
+    private var omdbKey: String { omdbDraft ?? store.omdbKey }
     @State private var omdbKeyError: Error?
     @State private var omdbCheck: KeyCheck = .idle
     /// 从识别设置页回来时刷新摘要
@@ -83,15 +85,15 @@ struct SettingsView: View {
         }
         // 弹出的表单不继承首页的强调色
         .tint(Palette.accent)
-        .onAppear {
-            tmdbKey = store.tmdbKey
-            omdbKey = store.omdbKey
+        .onChange(of: path) {
+            refreshVisionStatus()
+            if path.last == .sync && !saveKey() { path.removeLast() }
         }
-        .onChange(of: path) { refreshVisionStatus() }
         .onChange(of: tmdbKey) { tmdbCheck = .idle }
         .onChange(of: omdbKey) { omdbCheck = .idle }
-        // 下滑关掉也保存，和系统设置的习惯一致
-        .onDisappear { saveKey() }
+        .onDisappear {
+            if !saveKey() { store.saveError = (keyError ?? omdbKeyError)?.localizedDescription }
+        }
         .fileExporter(
             isPresented: $showExporter,
             document: exportItem?.document,
@@ -124,6 +126,7 @@ struct SettingsView: View {
                 do {
                     if isBackup {
                         let res = try store.mergeBackup(parsed)
+                        resetImportedDrafts(parsed.settings)
                         var parts = ["已合并 \(res.added) 条（跳过 \(res.skipped) 条重复）"]
                         if res.posterCount > 0 { parts.append("海报 \(res.posterCount) 项") }
                         if res.appliedSettings { parts.append("已恢复偏好设置") }
@@ -141,6 +144,7 @@ struct SettingsView: View {
                 do {
                     if isBackup {
                         try store.replaceBackup(parsed)
+                        resetImportedDrafts(parsed.settings)
                         transferNotice = .success("已恢复备份（\(parsed.records.count) 条记录）")
                     } else {
                         try store.replaceImported(parsed.records)
@@ -158,8 +162,8 @@ struct SettingsView: View {
             let droppedNote = parsed.dropped > 0 ? "，忽略 \(parsed.dropped) 条空片名" : ""
             let posterNote = parsed.posters.isEmpty ? "" : "、\(parsed.posters.count) 条海报缓存"
             let locationNote = parsed.cinemaCorrections.isEmpty ? "" : "、影院位置校正"
-            let settingsNote = parsed.settings == nil ? "" : "及非敏感偏好设置"
-            Text("读取到 \(parsed.records.count) 条有效记录\(posterNote)\(locationNote)\(settingsNote)\(droppedNote)，请选择导入方式：")
+            let settingsNote = parsed.settings == nil ? "" : "及本机偏好设置"
+            Text("读取到 \(parsed.records.count) 条有效记录\(posterNote)\(locationNote)\(settingsNote)\(droppedNote)。\(keyImportNote(parsed.settings))请选择导入方式。")
         }
     }
 
@@ -190,14 +194,16 @@ struct SettingsView: View {
             HStack(spacing: 14) {
                 Text("Key")
                     .foregroundStyle(Palette.muted)
-                SecureField("OMDb API Key", text: $omdbKey, prompt: Text("OMDb API Key（可不填）"))
+                SecureField("OMDb API Key", text: Binding(
+                    get: { omdbKey }, set: { omdbDraft = $0 }
+                ), prompt: Text("OMDb API Key（可不填）"))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
                     .onSubmit { saveKey() }
             }
             KeyCheckRow(state: omdbCheck, disabled: omdbKey.trimmingCharacters(in: .whitespaces).isEmpty) {
-                saveKey()
+                guard saveKey() else { return }
                 omdbCheck = .checking
                 let key = omdbKey
                 Task {
@@ -227,6 +233,7 @@ struct SettingsView: View {
             }
             if store.syncConfig != nil {
                 Button {
+                    guard saveKey() else { return }
                     Task { await store.syncNow() }
                 } label: {
                     HStack {
@@ -309,7 +316,7 @@ struct SettingsView: View {
         } header: {
             Text("数据备份与导入")
         } footer: {
-            Text("完整备份包含记录、删除标记、手动校正的影院位置、海报匹配缓存与非敏感偏好设置（不含 API Key 与同步密码）。JSON / CSV 与网页版通用；票根原图仅留在本机")
+            Text("完整备份包含记录、删除标记、手动校正的影院位置、海报匹配缓存与本机偏好设置（含明文 TMDB / OMDb Key；不含云端 AI 视觉识别 Key、同步密码与票根原图，请妥善保管备份文件）。JSON / CSV 与网页版通用")
         }
         .listRowBackground(Palette.surface)
     }
@@ -318,7 +325,7 @@ struct SettingsView: View {
         do {
             let data = try RecordTransfer.exportFullBackup(
                 payload: store.payload,
-                settings: AppBackupBridge.capture()
+                settings: AppBackupBridge.capture(tmdbKey: tmdbKey, omdbKey: omdbKey)
             )
             exportItem = ExportItem(
                 document: BackupFileDocument(data: data),
@@ -353,6 +360,20 @@ struct SettingsView: View {
             filename: "观影数据库_\(todayStamp).csv"
         )
         showExporter = true
+    }
+
+    private func keyImportNote(_ settings: AppBackupSettings?) -> String {
+        var names: [String] = []
+        if settings?.importedTMDBKey != nil { names.append("TMDB") }
+        if settings?.importedOMDbKey != nil { names.append("OMDb") }
+        guard !names.isEmpty else { return "" }
+        let sync = store.syncConfig?.syncAPIKeys == true ? "，并参与下次 WebDAV 同步" : ""
+        return "两种方式都会覆盖本机的 \(names.joined(separator: " / ")) Key\(sync)。"
+    }
+
+    private func resetImportedDrafts(_ settings: AppBackupSettings?) {
+        if settings?.importedTMDBKey != nil { tmdbDraft = nil; keyError = nil }
+        if settings?.importedOMDbKey != nil { omdbDraft = nil; omdbKeyError = nil }
     }
 
     private func handleImportResult(_ result: Result<[URL], Error>) {
@@ -390,14 +411,16 @@ struct SettingsView: View {
             HStack(spacing: 14) {
                 Text("Key")
                     .foregroundStyle(Palette.muted)
-                SecureField("TMDB API Key", text: $tmdbKey, prompt: Text("TMDB API Key（v3）"))
+                SecureField("TMDB API Key", text: Binding(
+                    get: { tmdbKey }, set: { tmdbDraft = $0 }
+                ), prompt: Text("TMDB API Key（v3）"))
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
                     .onSubmit { saveKey() }
             }
             KeyCheckRow(state: tmdbCheck, disabled: tmdbKey.trimmingCharacters(in: .whitespaces).isEmpty) {
-                saveKey()
+                guard saveKey() else { return }
                 tmdbCheck = .checking
                 let key = tmdbKey
                 Task {
@@ -445,22 +468,18 @@ struct SettingsView: View {
 
     @discardableResult
     private func saveKey() -> Bool {
-        var ok = true
         do {
-            try store.saveTMDBKey(tmdbKey)
+            try store.saveAPIKeys(tmdb: tmdbDraft, omdb: omdbDraft)
+            tmdbDraft = nil
+            omdbDraft = nil
             keyError = nil
-        } catch {
-            keyError = error
-            ok = false
-        }
-        do {
-            try store.saveOMDbKey(omdbKey)
             omdbKeyError = nil
+            return true
         } catch {
-            omdbKeyError = error
-            ok = false
+            if tmdbDraft != nil { keyError = error }
+            if omdbDraft != nil { omdbKeyError = error }
+            return false
         }
-        return ok
     }
 
     private var version: String {

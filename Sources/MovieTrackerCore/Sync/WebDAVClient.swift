@@ -54,6 +54,7 @@ public struct WebDAVClient: Sendable {
             }
             let json = try JSONEncoder().encode(merged)
             let encrypted = try encryptText(String(decoding: json, as: UTF8.self), passphrase: config.passphrase)
+            try Task.checkCancellation()
             if try await put(path: remoteFile, body: encrypted, tag: tag) { return merged }
         }
         throw WebDAVError.conflict

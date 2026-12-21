@@ -1,6 +1,6 @@
 import Foundation
 
-/// 随完整备份导入/导出的非敏感本机设置（不含任何 API Key 与 WebDAV 密码/口令）
+/// 随完整备份导入/导出的本机设置（含可选的 TMDB / OMDb Key；不含云端 AI 视觉识别 Key 与 WebDAV 密码/口令）
 public struct AppBackupSettings: Codable, Equatable, Sendable {
     public var appearance: String?
     public var homeLayout: String?
@@ -12,6 +12,8 @@ public struct AppBackupSettings: Codable, Equatable, Sendable {
     public var ignoredTitleFixes: [String]?
     public var ignoredMatchReviews: [String]?
     public var ticketAliases: TicketAliases?
+    public var tmdbKey: String?
+    public var omdbKey: String?
 
     public init(
         appearance: String? = nil,
@@ -23,7 +25,9 @@ public struct AppBackupSettings: Codable, Equatable, Sendable {
         ignoredCinemaMerges: [String]? = nil,
         ignoredTitleFixes: [String]? = nil,
         ignoredMatchReviews: [String]? = nil,
-        ticketAliases: TicketAliases? = nil
+        ticketAliases: TicketAliases? = nil,
+        tmdbKey: String? = nil,
+        omdbKey: String? = nil
     ) {
         self.appearance = appearance
         self.homeLayout = homeLayout
@@ -35,10 +39,12 @@ public struct AppBackupSettings: Codable, Equatable, Sendable {
         self.ignoredTitleFixes = ignoredTitleFixes
         self.ignoredMatchReviews = ignoredMatchReviews
         self.ticketAliases = ticketAliases
+        self.tmdbKey = tmdbKey
+        self.omdbKey = omdbKey
     }
 }
 
-/// 完整备份文件：包含观影记录、墓碑、海报匹配缓存与非敏感本机设置（不含密钥与密码）
+/// 完整备份文件：包含观影记录、墓碑、海报匹配缓存与本机设置（可选含 TMDB / OMDb Key；不含云端 AI Key 与同步密码）
 public struct FullBackup: Codable, Equatable, Sendable {
     public static let formatType = "yingjian-backup"
 
@@ -72,7 +78,7 @@ public struct FullBackup: Codable, Equatable, Sendable {
         self.type = Self.formatType
         self.version = 1
         self.exportedAt = exportedAt
-        self.schema = payload.schema
+        self.schema = payload.cinemaCorrections.isEmpty ? 3 : 4
         self.cinemaCorrections = payload.cinemaCorrections
         self.records = payload.records
         self.tombstones = payload.tombstones
@@ -447,7 +453,8 @@ public enum RecordTransfer {
             records: nextRecords,
             tombstones: nextTombstones,
             posters: prev.posters,
-            cinemaCorrections: prev.cinemaCorrections
+            cinemaCorrections: prev.cinemaCorrections,
+            apiKeys: prev.apiKeys
         )
     }
 

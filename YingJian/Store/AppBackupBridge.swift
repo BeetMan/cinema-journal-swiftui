@@ -1,10 +1,10 @@
 import Foundation
 import MovieTrackerCore
 
-/// 读取与恢复非敏感本机设置（随完整备份 JSON 导入导出，不含任何 API Key 与 WebDAV 密码/口令）
+/// 读取与恢复本机设置（随完整备份 JSON 导入导出；可选含明文 TMDB / OMDb Key，不含云端 AI Key 与 WebDAV 密码/口令）
 enum AppBackupBridge {
     @MainActor
-    static func capture() -> AppBackupSettings {
+    static func capture(tmdbKey: String = "", omdbKey: String = "") -> AppBackupSettings {
         let defaults = UserDefaults.standard
         var models: [String: String] = [:]
         for provider in VisionProvider.all {
@@ -15,6 +15,8 @@ enum AppBackupBridge {
         let titleIgnores = IgnoreList(rawValue: defaults.string(forKey: IgnoreList.titleFixes) ?? "")?.ids.sorted()
         let aliases = VisionSettings.aliases
         let hasAliases = !aliases.titles.isEmpty || !aliases.cinemas.isEmpty || !aliases.halls.isEmpty
+        let trimmedTMDB = tmdbKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedOMDb = omdbKey.trimmingCharacters(in: .whitespacesAndNewlines)
 
         return AppBackupSettings(
             appearance: defaults.string(forKey: Appearance.storageKey),
@@ -26,7 +28,9 @@ enum AppBackupBridge {
             ignoredCinemaMerges: (cinemaIgnores?.isEmpty == false) ? cinemaIgnores : nil,
             ignoredTitleFixes: (titleIgnores?.isEmpty == false) ? titleIgnores : nil,
             ignoredMatchReviews: nil,
-            ticketAliases: hasAliases ? aliases : nil
+            ticketAliases: hasAliases ? aliases : nil,
+            tmdbKey: trimmedTMDB.isEmpty ? nil : trimmedTMDB,
+            omdbKey: trimmedOMDb.isEmpty ? nil : trimmedOMDb
         )
     }
 

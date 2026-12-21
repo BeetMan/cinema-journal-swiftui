@@ -31,8 +31,9 @@ public struct KeychainItem: Sendable {
         guard status == errSecSuccess else { throw KeychainError(status: status) }
     }
 
-    public func delete() {
-        SecItemDelete(baseQuery as CFDictionary)
+    public func delete() throws {
+        let status = SecItemDelete(baseQuery as CFDictionary)
+        if status != errSecSuccess && status != errSecItemNotFound { throw KeychainError(status: status) }
     }
 
     private var baseQuery: [String: Any] {

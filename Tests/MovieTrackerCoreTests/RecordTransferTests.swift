@@ -134,7 +134,8 @@ import Testing
         #expect(addedCollidingID.region == "北京")
     }
 
-    @Test func replacePayloadAddsTombstonesAndPreservesPosters() {
+    @Test func replacePayloadAddsTombstonesAndPreservesPostersAndAPIKeys() {
+        let keys = SyncedAPIKeys(tmdb: SyncedAPIKey(value: "tk", updatedAt: 77))
         let prev = SyncPayload(
             schema: 3,
             records: [
@@ -142,7 +143,8 @@ import Testing
                 MovieRecord(id: "keep-1", title: "保留", date: "2024.02.01"),
             ],
             tombstones: [Tombstone(id: "dead-1", deletedAt: 10)],
-            posters: ["保留|2024": PosterEntry(match: nil, updatedAt: 5)]
+            posters: ["保留|2024": PosterEntry(match: nil, updatedAt: 5)],
+            apiKeys: keys
         )
         let incoming = [
             MovieRecord(id: "keep-1", title: "保留", date: "2024.02.01", cinema: "百老汇"),
@@ -154,6 +156,8 @@ import Testing
         #expect(replaced.records[0].region == "香港")
         #expect(replaced.records[0].updatedAt == 500)
         #expect(replaced.posters.count == 1)
+        #expect(replaced.apiKeys == keys)
+        #expect(replaced.schema == 5)
         #expect(replaced.tombstones.contains { $0.id == "old-1" && $0.deletedAt == 500 })
         #expect(replaced.tombstones.contains { $0.id == "dead-1" && $0.deletedAt == 10 })
         #expect(!replaced.tombstones.contains { $0.id == "keep-1" })
@@ -178,20 +182,33 @@ import Testing
             ignoredCinemaMerges: ["a|b"],
             ignoredTitleFixes: ["c|d"],
             ignoredMatchReviews: ["e|f"],
-            ticketAliases: aliases
+            ticketAliases: aliases,
+            tmdbKey: "tmdb-backup-key",
+            omdbKey: "omdb-backup-key"
         )
-        let payload = SyncPayload(schema: schemaVersion, records: sample, tombstones: [Tombstone(id: "gone", deletedAt: 35)], posters: posters)
+        let payload = SyncPayload(
+            schema: 3,
+            records: sample,
+            tombstones: [Tombstone(id: "gone", deletedAt: 35)],
+            posters: posters,
+            apiKeys: SyncedAPIKeys(tmdb: SyncedAPIKey(value: "should-not-export-top-level", updatedAt: 99))
+        )
         let data = try RecordTransfer.exportFullBackup(
             payload: payload,
             settings: settings,
             exportedAt: "2026-12-19T01:00:00Z"
         )
+        let rawObj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(rawObj["schema"] as? Int == 3)
+        #expect(rawObj["apiKeys"] == nil)
         let parsed = try RecordTransfer.parse(data: data, fileExtension: "json")
         #expect(parsed.isFullBackup)
         #expect(parsed.dropped == 0)
         #expect(parsed.records == sample)
         #expect(parsed.posters == posters)
         #expect(parsed.settings == settings)
+        #expect(parsed.settings?.tmdbKey == "tmdb-backup-key")
+        #expect(parsed.settings?.omdbKey == "omdb-backup-key")
         #expect(parsed.tombstones == payload.tombstones)
         var current = SyncPayload(records: sample, tombstones: [Tombstone(id: "gone", deletedAt: 10)])
         RecordTransfer.restoreTombstones(parsed.tombstones + [Tombstone(id: sample[0].id, deletedAt: 50)], into: &current)

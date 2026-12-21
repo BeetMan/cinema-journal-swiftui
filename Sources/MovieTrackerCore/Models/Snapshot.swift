@@ -1,6 +1,6 @@
 import Foundation
 
-public let schemaVersion = 4
+public let schemaVersion = 5
 
 // MARK: - Tombstone
 
@@ -57,6 +57,30 @@ public typealias PosterEntries = [String: PosterEntry]
 
 public func posterCacheKey(title: String, year: Int) -> String { "\(title)|\(year)" }
 
+// MARK: - Synced API Keys (schema 5)
+
+public struct SyncedAPIKey: Codable, Equatable, Sendable {
+    public var value: String
+    public var updatedAt: Int64
+
+    public init(value: String, updatedAt: Int64) {
+        self.value = value
+        self.updatedAt = updatedAt
+    }
+}
+
+public struct SyncedAPIKeys: Codable, Equatable, Sendable {
+    public var tmdb: SyncedAPIKey?
+    public var omdb: SyncedAPIKey?
+
+    public init(tmdb: SyncedAPIKey? = nil, omdb: SyncedAPIKey? = nil) {
+        self.tmdb = tmdb
+        self.omdb = omdb
+    }
+
+    public var isEmpty: Bool { tmdb == nil && omdb == nil }
+}
+
 // MARK: - Snapshot / SyncPayload
 
 public struct Snapshot: Codable, Sendable {
@@ -77,19 +101,43 @@ public struct SyncPayload: Codable, Sendable {
     public var tombstones: [Tombstone]
     public var posters: PosterEntries
     public var cinemaCorrections: CinemaCorrections {
-        didSet { if !cinemaCorrections.isEmpty { schema = schemaVersion } }
+        didSet { schema = Self.requiredSchema(cinemaCorrections: cinemaCorrections, apiKeys: apiKeys) }
+    }
+    public var apiKeys: SyncedAPIKeys? {
+        didSet { schema = Self.requiredSchema(cinemaCorrections: cinemaCorrections, apiKeys: apiKeys) }
     }
 
-    public init(schema: Int = 3, records: [MovieRecord] = [], tombstones: [Tombstone] = [], posters: PosterEntries = [:], cinemaCorrections: CinemaCorrections = [:]) {
-        self.schema = schema; self.records = records; self.tombstones = tombstones; self.posters = posters
+    public static func requiredSchema(cinemaCorrections: CinemaCorrections, apiKeys: SyncedAPIKeys?) -> Int {
+        if let apiKeys, !apiKeys.isEmpty { return 5 }
+        if !cinemaCorrections.isEmpty { return 4 }
+        return 3
+    }
+
+    public init(
+        schema: Int = 3,
+        records: [MovieRecord] = [],
+        tombstones: [Tombstone] = [],
+        posters: PosterEntries = [:],
+        cinemaCorrections: CinemaCorrections = [:],
+        apiKeys: SyncedAPIKeys? = nil
+    ) {
+        self.records = records
+        self.tombstones = tombstones
+        self.posters = posters
         self.cinemaCorrections = cinemaCorrections
-        if !cinemaCorrections.isEmpty { self.schema = schemaVersion }
+        let normalizedKeys = (apiKeys?.isEmpty == false) ? apiKeys : nil
+        self.apiKeys = normalizedKeys
+        self.schema = max(schema, Self.requiredSchema(cinemaCorrections: cinemaCorrections, apiKeys: normalizedKeys))
     }
 
     public static var empty: SyncPayload { .init() }
 }
 
 extension SyncPayload {
+    enum CodingKeys: String, CodingKey {
+        case schema, records, tombstones, posters, cinemaCorrections, apiKeys
+    }
+
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         schema = try c.decodeIfPresent(Int.self, forKey: .schema) ?? 3
@@ -97,6 +145,20 @@ extension SyncPayload {
         tombstones = try c.decodeIfPresent([Tombstone].self, forKey: .tombstones) ?? []
         cinemaCorrections = try c.decodeIfPresent(CinemaCorrections.self, forKey: .cinemaCorrections) ?? [:]
         posters = try c.decodeIfPresent(PosterEntries.self, forKey: .posters) ?? [:]
+        let decodedKeys = try c.decodeIfPresent(SyncedAPIKeys.self, forKey: .apiKeys)
+        apiKeys = (decodedKeys?.isEmpty == false) ? decodedKeys : nil
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(schema, forKey: .schema)
+        try c.encode(records, forKey: .records)
+        try c.encode(tombstones, forKey: .tombstones)
+        try c.encode(posters, forKey: .posters)
+        try c.encode(cinemaCorrections, forKey: .cinemaCorrections)
+        if let apiKeys, !apiKeys.isEmpty {
+            try c.encode(apiKeys, forKey: .apiKeys)
+        }
     }
 }
 
@@ -134,6 +196,10 @@ public func syncPayloadKey(_ p: SyncPayload) -> String {
     let posters = p.posters.map { key, entry in
         "\(key)=\(entry.updatedAt)" + (entry.match == nil ? "?" : "")
     }.sorted().joined(separator: ",")
+    var keySlots: [String] = []
+    if let tmdb = p.apiKeys?.tmdb { keySlots.append("tmdb=\(tmdb.updatedAt):\(tmdb.value)") }
+    if let omdb = p.apiKeys?.omdb { keySlots.append("omdb=\(omdb.updatedAt):\(omdb.value)") }
+    let apiKeysKey = keySlots.joined(separator: ",")
     return snapshotKey(Snapshot(schema: p.schema, records: p.records, tombstones: p.tombstones))
-        + "#" + posters + "#" + locations
+        + "#" + posters + "#" + locations + "#" + apiKeysKey
 }

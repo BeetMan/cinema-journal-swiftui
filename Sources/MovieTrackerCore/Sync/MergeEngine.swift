@@ -34,8 +34,22 @@ public func mergeSyncPayloads(_ a: SyncPayload, _ b: SyncPayload) -> SyncPayload
         records: merged.records,
         tombstones: merged.tombstones,
         posters: mergePosterEntries(a.posters, b.posters),
-        cinemaCorrections: mergeCorrections(a.cinemaCorrections, b.cinemaCorrections)
+        cinemaCorrections: mergeCorrections(a.cinemaCorrections, b.cinemaCorrections),
+        apiKeys: mergeSyncedAPIKeys(a.apiKeys, b.apiKeys)
     )
+}
+
+/// 同步 API Key 合并：updatedAt 大的一方胜；相同时非空 value 胜（a 优先）。
+public func mergeSyncedAPIKeys(_ a: SyncedAPIKeys?, _ b: SyncedAPIKeys?) -> SyncedAPIKeys? {
+    func pick(_ x: SyncedAPIKey?, _ y: SyncedAPIKey?) -> SyncedAPIKey? {
+        guard let x else { return y }
+        guard let y else { return x }
+        if x.updatedAt != y.updatedAt { return x.updatedAt > y.updatedAt ? x : y }
+        if x.value.isEmpty != y.value.isEmpty { return x.value.isEmpty ? y : x }
+        return x
+    }
+    let merged = SyncedAPIKeys(tmdb: pick(a?.tmdb, b?.tmdb), omdb: pick(a?.omdb, b?.omdb))
+    return merged.isEmpty ? nil : merged
 }
 
 /// 海报合并：updatedAt 大的一方胜；相同时 match 非 nil 的一方胜（a 优先）。

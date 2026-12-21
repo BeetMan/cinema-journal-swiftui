@@ -9,7 +9,8 @@ struct SyncSettingsView: View {
     @State private var username   = ""
     @State private var password   = ""
     @State private var passphrase = ""
-    @State private var autoSync   = false
+    @State private var autoSync    = false
+    @State private var syncAPIKeys = false
     @State private var saveError: Error?
 
     private var draft: SyncConfig {
@@ -17,7 +18,8 @@ struct SyncSettingsView: View {
             url: url.trimmingCharacters(in: .whitespacesAndNewlines),
             username: username.trimmingCharacters(in: .whitespacesAndNewlines),
             password: password, passphrase: passphrase,
-            autoSync: autoSync
+            autoSync: autoSync,
+            syncAPIKeys: syncAPIKeys
         )
     }
 
@@ -58,8 +60,9 @@ struct SyncSettingsView: View {
 
             Section {
                 Toggle("自动同步", isOn: $autoSync)
+                Toggle("同步 TMDB / OMDb Key", isOn: $syncAPIKeys)
             } footer: {
-                Text("打开 App、回到前台，以及修改记录后自动同步")
+                Text("开启自动同步后，打开 App、回到前台或修改记录时会自动同步。开启 Key 同步后，TMDB / OMDb Key 的修改和清空会通过加密快照同步到其他设备。关闭后保留网盘已有的 Key。云端 AI 视觉识别 Key 仅存本机。")
                     .font(.caption)
             }
             .listRowBackground(Palette.surface)
@@ -111,6 +114,7 @@ struct SyncSettingsView: View {
         password = c.password
         passphrase = c.passphrase
         autoSync = c.autoSync
+        syncAPIKeys = c.syncAPIKeys
     }
 
     private func persist() -> Bool {
