@@ -131,6 +131,7 @@ struct ViewingMapView: View {
         }
         .sheet(item: $editing) { site in
             CinemaLocationSheet(site: site, center: points[site.city])
+                .environment(store)
         }
         .task(id: Lookup(names: automaticSites.map(\.id), retry: retry)) {
             guard let city = current else { return }

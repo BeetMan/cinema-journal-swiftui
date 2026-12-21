@@ -69,8 +69,8 @@ struct TitleFixView: View {
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "搜索片名，手动改名")
         .task(id: store.revision) { await store.refreshCleanup() }
-        .sheet(item: $renaming) { TitleRenameSheet(title: $0.title) }
-        .sheet(item: $picking) { PosterPickerSheet(title: $0.title) }
+        .sheet(item: $renaming) { TitleRenameSheet(title: $0.title).environment(store) }
+        .sheet(item: $picking) { PosterPickerSheet(title: $0.title).environment(store) }
     }
 
     private var searchResults: some View {

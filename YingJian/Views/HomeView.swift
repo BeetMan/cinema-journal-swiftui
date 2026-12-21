@@ -4,7 +4,7 @@ import MovieTrackerCore
 /// 首页：刊头 + 最近一场（宽屏是轮播大卡）+ 按年份分组的海报墙或票根卡片，右侧是时间轴
 struct HomeView: View {
     @Environment(MovieStore.self) private var store
-    @Environment(TicketTransitionController.self) private var ticketTransition
+    @Environment(TicketTransitionController.self) private var ticketTransition: TicketTransitionController?
     @Environment(\.horizontalSizeClass) private var sizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(HomeLayout.storageKey) private var layout = HomeLayout.wall
@@ -83,7 +83,7 @@ struct HomeView: View {
                     .padding(.top, 8)
                     .padding(.bottom, 88)
                     // 详情页打开或退出动画期间禁用底层时间轴触控，防止误触滑走列表导致返程坐标错位
-                    .allowsHitTesting(!ticketTransition.isActive)
+                    .allowsHitTesting(!(ticketTransition?.isActive ?? false))
                 }
             }
         }
@@ -92,6 +92,7 @@ struct HomeView: View {
         .refreshable(enabled: store.syncConfig != nil) { await store.syncNow() }
         .sheet(item: $editing) { record in
             RecordFormView(editing: record)
+                .environment(store)
         }
         .confirmationDialog(
             "删除这条记录？",
@@ -168,14 +169,14 @@ struct HomeView: View {
             match: match,
             zoom: zoom,
             sourceID: source,
-            posterHidden: ticketTransition.hidesHomePoster(for: record.id),
-            onPosterFrameChange: { ticketTransition.registerPosterTile($0, cornerRadius: 9, for: record.id) },
-            onDisappear: { ticketTransition.unregisterHomeTarget(for: record.id) }
+            posterHidden: ticketTransition?.hidesHomePoster(for: record.id) ?? false,
+            onPosterFrameChange: { ticketTransition?.registerPosterTile($0, cornerRadius: 9, for: record.id) },
+            onDisappear: { ticketTransition?.unregisterHomeTarget(for: record.id) }
         ) { posterFrame in
-            if reduceMotion || posterFrame.width <= 0 || posterFrame.height <= 0 {
+            if reduceMotion || posterFrame.width <= 0 || posterFrame.height <= 0 || ticketTransition == nil {
                 pushDetail(DetailRoute(recordID: record.id, sourceID: source, transition: .zoom), true)
             } else {
-                ticketTransition.presentFromPosterWall(
+                ticketTransition?.presentFromPosterWall(
                     record: record,
                     match: match,
                     posterFrame: posterFrame,
@@ -197,15 +198,15 @@ struct HomeView: View {
             match: match,
             ordinal: ordinal,
             height: cardHeight,
-            wholeHidden: ticketTransition.hidesWholeTicketCard(for: record.id),
-            posterHidden: ticketTransition.hidesHomePoster(for: record.id),
-            onFrameChange: { ticketTransition.registerTicketCard($0, height: cardHeight, for: record.id) },
-            onDisappear: { ticketTransition.unregisterHomeTarget(for: record.id) }
+            wholeHidden: ticketTransition?.hidesWholeTicketCard(for: record.id) ?? false,
+            posterHidden: ticketTransition?.hidesHomePoster(for: record.id) ?? false,
+            onFrameChange: { ticketTransition?.registerTicketCard($0, height: cardHeight, for: record.id) },
+            onDisappear: { ticketTransition?.unregisterHomeTarget(for: record.id) }
         ) { cardFrame in
-            if reduceMotion || cardFrame.width <= 0 || cardFrame.height <= 0 {
+            if reduceMotion || cardFrame.width <= 0 || cardFrame.height <= 0 || ticketTransition == nil {
                 pushDetail(DetailRoute(recordID: record.id, sourceID: source, transition: .zoom), true)
             } else {
-                ticketTransition.presentFromTicket(
+                ticketTransition?.presentFromTicket(
                     record: record,
                     match: match,
                     ordinal: ordinal,

@@ -114,6 +114,7 @@ struct StatsView: View {
         }
         .sheet(item: $reviewShare) { target in
             SharePreviewSheet(mode: .annualReview(year: target.year, availableYears: target.availableYears))
+                .environment(store)
         }
     }
 

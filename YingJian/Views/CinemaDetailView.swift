@@ -72,14 +72,18 @@ struct CinemaDetailView: View {
         }
         .sheet(item: $locationSite) { site in
             CinemaLocationSheet(site: site, center: nil)
+                .environment(store)
                 .task { await store.cinemaLocator.locate([site], center: nil, store: store) }
         }
         .sheet(item: $sheet) { sheet in
-            switch sheet {
-            case .rename: CinemaRenameSheet(name: name) { name = $0 }
-            case .merge: CinemaMergeSheet(name: name) { name = $0 }
-            case .region: CinemaRegionSheet(name: name)
+            Group {
+                switch sheet {
+                case .rename: CinemaRenameSheet(name: name) { name = $0 }
+                case .merge: CinemaMergeSheet(name: name) { name = $0 }
+                case .region: CinemaRegionSheet(name: name)
+                }
             }
+            .environment(store)
         }
     }
 

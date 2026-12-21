@@ -50,7 +50,7 @@ struct FilmInfoSection: View {
             guard let id = match?.id else { return }
             await films.load(id, tmdbKey: store.tmdbKey, omdbKey: store.omdbKey)
         }
-        .sheet(isPresented: $picking) { PosterPickerSheet(title: record.title) }
+        .sheet(isPresented: $picking) { PosterPickerSheet(title: record.title).environment(store) }
     }
 
     // MARK: - 评分

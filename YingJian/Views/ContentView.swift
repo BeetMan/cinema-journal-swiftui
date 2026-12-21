@@ -222,17 +222,21 @@ struct ContentView: View {
         .sheet(item: $sheet, onDismiss: {
             presentNextSharedTicketIfNeeded()
         }) { sheet in
-            switch sheet {
-            case .add: RecordFormView()
-            case .addPhoto: RecordFormView(initialScanAction: .photoLibrary)
-            case .addScan: RecordFormView(initialScanAction: .documentScan)
-            case .addShared(_, let image): RecordFormView(initialImage: image)
-            case .settings: SettingsView()
-            case .syncSettings: SettingsView(open: .sync)
+            Group {
+                switch sheet {
+                case .add: RecordFormView()
+                case .addPhoto: RecordFormView(initialScanAction: .photoLibrary)
+                case .addScan: RecordFormView(initialScanAction: .documentScan)
+                case .addShared(_, let image): RecordFormView(initialImage: image)
+                case .settings: SettingsView()
+                case .syncSettings: SettingsView(open: .sync)
+                }
             }
+            .environment(store)
         }
         .fullScreenCover(item: $screening) { screening in
             ScreeningView(screening: screening)
+                .environment(store)
         }
         .onOpenURL { url in
             if url.scheme == "yingjian" {

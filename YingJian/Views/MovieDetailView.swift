@@ -152,12 +152,15 @@ struct MovieDetailPager: View {
         }
         .sheet(item: $editing) { record in
             RecordFormView(editing: record)
+                .environment(store)
         }
         .sheet(item: $sharing) { record in
             SharePreviewSheet(mode: .ticket(record: record))
+                .environment(store)
         }
         .fullScreenCover(item: $screening) { screening in
             ScreeningView(screening: screening)
+                .environment(store)
         }
         .confirmationDialog(
             "删除这条记录？",
@@ -418,14 +421,14 @@ struct MovieDetailView: View {
     let onDelete: (MovieRecord) -> Void
 
     @Environment(MovieStore.self) private var store
-    @Environment(TicketTransitionController.self) private var ticketTransition
+    @Environment(TicketTransitionController.self) private var ticketTransition: TicketTransitionController?
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         let library = store.library
-        let hidePoster = ticketTransition.hidesDetailPoster(for: recordID)
-        let entering = ticketTransition.phase == .entering && ticketTransition.session?.record.id == recordID
-        let showContent = !entering || ticketTransition.enterLaunched
+        let hidePoster = ticketTransition?.hidesDetailPoster(for: recordID) ?? false
+        let entering = ticketTransition?.phase == .entering && ticketTransition?.session?.record.id == recordID
+        let showContent = !entering || (ticketTransition?.enterLaunched ?? true)
         if let record = library.record(id: recordID) {
             let match = library.poster(for: record)
             let ticket = TicketStub(
@@ -498,7 +501,7 @@ struct MovieDetailView: View {
             .onGeometryChange(for: CGRect.self) {
                 $0.frame(in: .global)
             } action: { frame in
-                ticketTransition.reportDetailPosterFrame(
+                ticketTransition?.reportDetailPosterFrame(
                     frame,
                     for: recordID,
                     screenWidth: TicketTransitionController.windowBounds().width
