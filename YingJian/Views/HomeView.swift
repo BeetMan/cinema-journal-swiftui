@@ -74,7 +74,7 @@ struct HomeView: View {
             }
             // 时间轴代替系统滚动条
             .scrollIndicators(.hidden)
-            .scrollDisabled(ticketTransition?.isActive == true)
+            .scrollDisabled(ticketTransition?.blocksHomeInteraction == true)
             .onGeometryChange(for: CGFloat.self) { $0.size.width - 32 } action: { contentWidth = $0 }
             .overlay {
                 if feed.rows.count > 12 {
@@ -565,7 +565,10 @@ private struct TicketCardCell: View {
             TicketCard(record: record, match: match, ordinal: ordinal, height: height, posterHidden: posterHidden)
         }
         .buttonStyle(.plain)
-        .opacity(wholeHidden ? 0 : 1)
+        // 撕票反向播放时仍能点原位置重新打开。
+        .visualEffect { [wholeHidden] content, _ in
+            content.opacity(wholeHidden ? 0 : 1)
+        }
         .onGeometryChange(for: CGRect.self) {
             $0.frame(in: .global)
         } action: { rect in

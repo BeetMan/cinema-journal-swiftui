@@ -77,7 +77,7 @@ struct ContentView: View {
 
     var body: some View {
         let recession = ticketTransition.backgroundRecession
-        let detailActive = ticketTransition.isActive
+        let detailActive = ticketTransition.blocksHomeInteraction
         ZStack {
             NavigationStack(path: $path) {
                 Group {
@@ -155,7 +155,7 @@ struct ContentView: View {
                     }
                 }
             }
-            // 从点击影片到海报飞回，整层首页（含系统导航栏）都留在原位，不接收操作。
+            // 详情页入场和拖动时锁住首页（含系统导航栏），确认退出就恢复操作。
             .allowsHitTesting(!detailActive)
             .overlay {
                 Color.black

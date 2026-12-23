@@ -89,6 +89,8 @@ final class TicketTransitionController {
 
     var isActive: Bool { session != nil }
     var isClosing: Bool { phase == .reversing || phase == .dismissing }
+    /// 松手确认返回后，剩余的飞回动画只负责显示，下一次触摸交给首页。
+    var blocksHomeInteraction: Bool { isActive && !isClosing }
     var showsEntryOverlay: Bool { phase == .entering || phase == .reversing }
 
     /// 票根撕开进入阶段隐藏整张票根卡片（由撕票层接管）；退出飞回时保留票纸，仅隐藏封面位
@@ -137,7 +139,7 @@ final class TicketTransitionController {
 
     /// 详情页海报上报自己在窗口（.global）坐标系下的实时位置
     func reportDetailPosterFrame(_ frame: CGRect, for recordID: String, screenWidth: CGFloat) {
-        guard isActive, !isClosing, frame.width > 50, frame.height > 50 else { return }
+        guard blocksHomeInteraction, frame.width > 50, frame.height > 50 else { return }
         detailPosterFrames[recordID] = frame
 
         // 只有入场落点需要过滤未完成排版的坐标。滚动、翻页和拖动后的返程必须用实际位置。
@@ -220,9 +222,8 @@ final class TicketTransitionController {
         startCornerRadii: RectangleCornerRadii,
         sourceKind: SourceKind
     ) {
-        guard session == nil else { return }
-        alignmentFallbackTask?.cancel()
-        vsync.cancel()
+        guard !blocksHomeInteraction else { return }
+        if isClosing { dismissImmediately() }
 
         // 点开瞬间把当前点击格子的最新坐标同步进 visibleTargets，确保返回基准准确
         visibleTargets[record.id] = HeroPosterTarget(
@@ -335,7 +336,7 @@ final class TicketTransitionController {
         }
     }
 
-    /// 删除记录或接收分享的票根时，即使正在退场也要立即释放详情页。
+    /// 连续打开影片、删除记录或接收分享时，立即结束旧转场。
     func dismissImmediately() {
         alignmentFallbackTask?.cancel()
         vsync.cancel()
@@ -626,8 +627,6 @@ struct TicketDetailPresenter: View {
                 }
                 .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.38).delay(0.03), value: controller.enterLaunched)
                 .animation(.easeOut(duration: 0.22), value: controller.dismissLaunched)
-                .allowsHitTesting(!controller.isClosing)
-                .accessibilityHidden(controller.isClosing)
 
                 // 2. 进入动画：自带独立 GeometryReader 量取自身 .global 原点，彻底杜绝状态栏高度错位
                 if controller.showsEntryOverlay {
@@ -651,7 +650,7 @@ struct TicketDetailPresenter: View {
                     .accessibilityHidden(true)
                 }
             }
-            // 手势留在固定的全屏画布上。海报入场、详情淡出或被拖出屏幕后，触点仍属于这一层。
+            // 拖动期间手势留在固定画布上，确认退出后连同整层画布一起让出触摸。
             .contentShape(Rectangle())
             .modifier(InteractiveDismissModifier(
                 enabled: !controller.isClosing,
@@ -667,6 +666,8 @@ struct TicketDetailPresenter: View {
             }
         }
         .ignoresSafeArea()
+        .allowsHitTesting(controller.blocksHomeInteraction)
+        .accessibilityHidden(!controller.blocksHomeInteraction)
         .accessibilityAddTraits(.isModal)
     }
 
