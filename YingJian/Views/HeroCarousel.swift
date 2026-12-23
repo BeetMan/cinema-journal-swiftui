@@ -12,6 +12,7 @@ struct HeroCarousel: View {
     var onRefresh: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isScrollEnabled) private var scrollEnabled
     @State private var current: String?
     @State private var interacting = false
     @State private var progress: CGFloat = 0
@@ -21,7 +22,7 @@ struct HeroCarousel: View {
 
     private struct TimerKey: Equatable {
         let current: String?
-        let interacting: Bool
+        let paused: Bool
         let count: Int
     }
 
@@ -30,6 +31,7 @@ struct HeroCarousel: View {
     }
 
     var body: some View {
+        let paused = interacting || !scrollEnabled || reduceMotion
         ScrollViewReader { proxy in
             pages
                 // 转屏、折叠后页宽变了，滚动位置会错开一截，重新对齐到当前页
@@ -64,10 +66,10 @@ struct HeroCarousel: View {
         .onAppear {
             if current == nil { current = items.first?.id }
         }
-        // 每翻一页重新计时；手指在滑的时候不翻
-        .task(id: TimerKey(current: current, interacting: interacting, count: items.count)) {
+        // 手指滑动或详情覆盖首页时暂停轮播。
+        .task(id: TimerKey(current: current, paused: paused, count: items.count)) {
             progress = 0
-            guard !reduceMotion, !interacting, items.count > 1 else { return }
+            guard !paused, items.count > 1 else { return }
             withAnimation(.linear(duration: interval)) { progress = 1 }
             try? await Task.sleep(for: .seconds(interval))
             guard !Task.isCancelled else { return }

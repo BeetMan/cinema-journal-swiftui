@@ -26,6 +26,8 @@ final class TicketTransitionController {
     enum Phase: Equatable {
         case entering
         case presented
+        /// 入场中途返回，沿用正在飞入的海报反向播放。
+        case reversing
         case dismissing
     }
 
@@ -49,11 +51,9 @@ final class TicketTransitionController {
 
     struct DismissFlight {
         let record: MovieRecord
-        let match: PosterMatch?
         let cachedPoster: UIImage?
         let startFrame: CGRect
-        let endTarget: HeroPosterTarget?
-        let targetRecordID: String
+        let endTarget: HeroPosterTarget
     }
 
     /// 悬浮顶栏固定内容高度（不含顶部安全区），保证起飞瞬间就能算出 0pt 精准落点
@@ -74,15 +74,8 @@ final class TicketTransitionController {
 
     /// 背后首页的景深收退程度（0 = 原尺寸，1 = 退后到背景层）
     var backgroundRecession: CGFloat {
-        guard session != nil else { return 0 }
-        switch phase {
-        case .entering:
-            return enterLaunched ? 1 : 0
-        case .presented:
-            return max(0, 1 - interactiveDismissProgress)
-        case .dismissing:
-            return dismissLaunched ? 0 : max(0, 1 - interactiveDismissProgress)
-        }
+        guard isActive, enterLaunched, !dismissLaunched else { return 0 }
+        return 1 - interactiveDismissProgress
     }
 
     /// 首页可见条目（海报墙格子或票根卡片左侧封面）在窗口坐标系下的位置
@@ -90,44 +83,27 @@ final class TicketTransitionController {
     /// 详情页当前海报在窗口坐标系下的实时位置（含拖拽缩放后的实时坐标）
     private var detailPosterFrames: [String: CGRect] = [:]
 
-    private var settleTask: Task<Void, Never>?
     private var alignmentFallbackTask: Task<Void, Never>?
     private var hasAlignedTarget = false
     private let vsync = NextVSync()
 
     var isActive: Bool { session != nil }
+    var isClosing: Bool { phase == .reversing || phase == .dismissing }
+    var showsEntryOverlay: Bool { phase == .entering || phase == .reversing }
 
     /// 票根撕开进入阶段隐藏整张票根卡片（由撕票层接管）；退出飞回时保留票纸，仅隐藏封面位
     func hidesWholeTicketCard(for recordID: String) -> Bool {
-        guard let session, phase == .entering else { return false }
+        guard let session, showsEntryOverlay else { return false }
         if case .ticketTear = session.sourceKind {
             return session.record.id == recordID
         }
         return false
     }
 
-    /// 首页对应条目的封面位暂时隐藏（进入/退出飞行中由飞行的封面图接管）
-    func hidesHomePoster(for recordID: String) -> Bool {
-        guard let session else { return false }
-        if phase == .entering {
-            return session.record.id == recordID
-        }
-        if phase == .dismissing, let flight = dismissFlight, flight.endTarget != nil {
-            return flight.targetRecordID == recordID
-        }
-        return false
-    }
-
-    /// 详情页真实海报在封面图飞行期间隐藏，同帧原子交接（避免双层阴影叠暗）
-    func hidesDetailPoster(for recordID: String) -> Bool {
-        switch phase {
-        case .entering:
-            return session?.record.id == recordID
-        case .presented:
-            return false
-        case .dismissing:
-            return dismissFlight?.record.id == recordID && dismissFlight?.endTarget != nil
-        }
+    /// 飞行期间只画一张海报，首页和详情页在同一帧交接。
+    func hidesPoster(for recordID: String) -> Bool {
+        if showsEntryOverlay { return session?.record.id == recordID }
+        return dismissFlight?.record.id == recordID
     }
 
     // MARK: - 坐标登记
@@ -161,7 +137,12 @@ final class TicketTransitionController {
 
     /// 详情页海报上报自己在窗口（.global）坐标系下的实时位置
     func reportDetailPosterFrame(_ frame: CGRect, for recordID: String, screenWidth: CGFloat) {
-        guard frame.width > 50, frame.height > 50 else { return }
+        guard isActive, !isClosing, frame.width > 50, frame.height > 50 else { return }
+        detailPosterFrames[recordID] = frame
+
+        // 只有入场落点需要过滤未完成排版的坐标。滚动、翻页和拖动后的返程必须用实际位置。
+        guard phase == .entering, !enterLaunched, session?.record.id == recordID,
+              interactiveDismissProgress == 0 else { return }
         let safe = Self.windowSafeAreaInsets()
         let hasTrailingRail = safe.trailing >= 44 && safe.top < 36
         let minExpectedY: CGFloat = hasTrailingRail ? 36 : (safe.top + Self.overlayTopBarHeight - 2)
@@ -170,16 +151,11 @@ final class TicketTransitionController {
         if screenWidth > 0 {
             guard frame.minX >= -20, frame.maxX <= screenWidth + 20 else { return }
         }
-        detailPosterFrames[recordID] = frame
-
-        // 仅在起飞前锁定 0pt 精准落点，起飞后绝不在飞行途中突变终点
-        if phase == .entering, !enterLaunched, session?.record.id == recordID {
-            targetPosterFrame = frame
-            if !hasAlignedTarget {
-                hasAlignedTarget = true
-                alignmentFallbackTask?.cancel()
-                launchEnterOnNextVSync()
-            }
+        targetPosterFrame = frame
+        if !hasAlignedTarget {
+            hasAlignedTarget = true
+            alignmentFallbackTask?.cancel()
+            launchEnterOnNextVSync()
         }
     }
 
@@ -245,7 +221,6 @@ final class TicketTransitionController {
         sourceKind: SourceKind
     ) {
         guard session == nil else { return }
-        settleTask?.cancel()
         alignmentFallbackTask?.cancel()
         vsync.cancel()
 
@@ -284,97 +259,87 @@ final class TicketTransitionController {
     }
 
     private func launchEnterOnNextVSync() {
-        guard let session, phase == .entering, !enterLaunched else { return }
-        let isTicket: Bool = {
-            if case .ticketTear = session.sourceKind { return true }
-            return false
-        }()
-
-        // 等首帧真正提交到屏幕（下一垂直同步）后再翻转 enterLaunched
+        guard let id = session?.id, phase == .entering, !enterLaunched else { return }
         vsync.run { [weak self] in
-            guard let self, self.phase == .entering, !self.enterLaunched else { return }
-            self.enterLaunched = true
-
-            // 等弹簧完全收敛（速度归零、落点 0pt）后在同一个无动画事务中原子交接给真实海报
-            let settleMs = isTicket ? 680 : 610
-            self.settleTask?.cancel()
-            self.settleTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(settleMs))
-                guard !Task.isCancelled, let self, self.phase == .entering else { return }
-                var tx = Transaction(animation: nil)
-                tx.disablesAnimations = true
-                withTransaction(tx) {
-                    self.phase = .presented
-                }
+            guard let self, self.session?.id == id, self.phase == .entering else { return }
+            // 撕票和海报各自使用视图上的动画曲线，等最后一个动画落定再交给真实海报。
+            withAnimation(nil, completionCriteria: .removed) {
+                self.enterLaunched = true
+            } completion: { [weak self] in
+                guard self?.session?.id == id else { return }
+                self?.finishEntering()
             }
+        }
+    }
+
+    /// 翻页或向上滚动时，海报随内容一起走，不再停在入场落点。
+    func finishEntering() {
+        guard isActive, phase == .entering else { return }
+        alignmentFallbackTask?.cancel()
+        vsync.cancel()
+        var tx = Transaction(animation: nil)
+        tx.disablesAnimations = true
+        withTransaction(tx) {
+            enterLaunched = true
+            phase = .presented
         }
     }
 
     /// 退出详情页（下滑退出、左边缘右滑返回或点返回按钮）
-    func dismiss(
-        currentID: String?,
-        record: MovieRecord?,
-        match: PosterMatch?,
-        animated: Bool = true
-    ) {
-        guard let session, phase != .dismissing else { return }
-        settleTask?.cancel()
-        alignmentFallbackTask?.cancel()
-        vsync.cancel()
-
-        guard animated else {
-            finishDismiss()
+    func dismiss(record: MovieRecord?, match: PosterMatch?) {
+        guard let session, !isClosing else { return }
+        guard enterLaunched else {
+            dismissImmediately()
             return
         }
 
-        let targetID = currentID ?? session.record.id
-        let activeRecord = record ?? session.record
-        let activeMatch = match ?? session.match
-        let bounds = Self.windowBounds()
-        let safe = Self.windowSafeAreaInsets()
-
-        // 严格校验当前影片在首页可见安全区内（防止误滑时间轴后向屏外或陈旧坐标飞去）
-        var endTarget: HeroPosterTarget?
-        if let candidate = visibleTargets[targetID],
-           candidate.posterFrame.width > 20,
-           candidate.posterFrame.height > 20,
-           candidate.posterFrame.maxY > safe.top + 16,
-           candidate.posterFrame.minY < bounds.height - safe.bottom - 16,
-           candidate.posterFrame.maxX > safe.leading + 10,
-           candidate.posterFrame.minX < bounds.width - safe.trailing - 10 {
-            endTarget = candidate
+        if phase == .entering, record?.id == session.record.id {
+            phase = .reversing
+            launchDismiss()
+            return
         }
 
-        let startFrame = detailPosterFrames[targetID] ?? targetPosterFrame
-
-        dismissFlight = DismissFlight(
-            record: activeRecord,
-            match: activeMatch,
-            cachedPoster: PosterLoader.shared.bestCachedImage(for: activeMatch?.poster),
-            startFrame: startFrame,
-            endTarget: endTarget,
-            targetRecordID: targetID
-        )
-        dismissLaunched = false
+        // 翻页或滚动后，两端的海报都在屏幕上才飞回，否则随详情页淡出。
+        let bounds = Self.windowBounds()
+        let safe = Self.windowSafeAreaInsets()
+        if let record,
+           let frame = detailPosterFrames[record.id], bounds.intersects(frame),
+           let target = visibleTargets[record.id],
+           target.posterFrame.width > 20, target.posterFrame.height > 20,
+           target.posterFrame.maxY > safe.top + 16,
+           target.posterFrame.minY < bounds.height - safe.bottom - 16,
+           target.posterFrame.maxX > safe.leading + 10,
+           target.posterFrame.minX < bounds.width - safe.trailing - 10 {
+            dismissFlight = DismissFlight(
+                record: record,
+                cachedPoster: PosterLoader.shared.bestCachedImage(for: match?.poster),
+                startFrame: frame,
+                endTarget: target
+            )
+        }
         phase = .dismissing
 
         vsync.run { [weak self] in
             guard let self, self.phase == .dismissing, !self.dismissLaunched else { return }
-            self.dismissLaunched = true
-
-            let settleMs = endTarget != nil ? 450 : 270
-            self.settleTask?.cancel()
-            self.settleTask = Task { [weak self] in
-                try? await Task.sleep(for: .milliseconds(settleMs))
-                guard !Task.isCancelled, let self, self.phase == .dismissing else { return }
-                self.finishDismiss()
-            }
+            self.launchDismiss()
         }
     }
 
-    private func finishDismiss() {
+    private func launchDismiss() {
+        guard let id = session?.id else { return }
+        withAnimation(nil, completionCriteria: .logicallyComplete) {
+            dismissLaunched = true
+        } completion: { [weak self] in
+            guard let self, self.session?.id == id, self.isClosing else { return }
+            self.dismissImmediately()
+        }
+    }
+
+    /// 删除记录或接收分享的票根时，即使正在退场也要立即释放详情页。
+    func dismissImmediately() {
         alignmentFallbackTask?.cancel()
         vsync.cancel()
+        detailPosterFrames.removeAll()
         var tx = Transaction(animation: nil)
         tx.disablesAnimations = true
         withTransaction(tx) {
@@ -430,6 +395,16 @@ enum DismissDragMode: Equatable {
     case none
     case pullDown
     case edgeBack
+
+    static func resolve(start: CGPoint, motion: CGSize, atTop: Bool) -> Self {
+        if start.x <= 36, motion.width > abs(motion.height) * 1.15 {
+            return .edgeBack
+        }
+        if (start.y <= 150 || atTop), motion.height > abs(motion.width) * 1.15 {
+            return .pullDown
+        }
+        return .none
+    }
 }
 
 @available(iOS 18.0, *)
@@ -443,10 +418,18 @@ private struct InteractiveDismissGesture: UIGestureRecognizerRepresentable {
         var enabled: Bool
         var canPullDown: () -> Bool
         var activeMode: DismissDragMode = .none
+        private var start = CGPoint.zero
 
         init(enabled: Bool, canPullDown: @escaping () -> Bool) {
             self.enabled = enabled
             self.canPullDown = canPullDown
+        }
+
+        func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+            guard enabled, gestureRecognizer.numberOfTouches == 0 else { return false }
+            // UIPan 的 translation 不包含识别前的起步距离，边缘判断要用落指位置。
+            start = touch.location(in: gestureRecognizer.view)
+            return true
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -454,23 +437,8 @@ private struct InteractiveDismissGesture: UIGestureRecognizerRepresentable {
                   let pan = gestureRecognizer as? UIPanGestureRecognizer,
                   let view = pan.view else { return false }
             let v = pan.velocity(in: view)
-            let loc = pan.location(in: view)
-
-            // 1. 左侧边缘右滑返回（距左边缘 36pt 内且明显向右）
-            if loc.x <= 36, v.x > 0, v.x > abs(v.y) * 1.15 {
-                activeMode = .edgeBack
-                return true
-            }
-
-            // 2. 顶部区域或纵向滚动条已在最顶部时明显下滑 → 1:1 交互式下滑退出
-            let inTopArea = loc.y <= 150
-            if (inTopArea || canPullDown()), v.y > 0, v.y > abs(v.x) * 1.15 {
-                activeMode = .pullDown
-                return true
-            }
-
-            activeMode = .none
-            return false
+            activeMode = .resolve(start: start, motion: CGSize(width: v.x, height: v.y), atTop: canPullDown())
+            return activeMode != .none
         }
 
         func gestureRecognizer(
@@ -485,7 +453,7 @@ private struct InteractiveDismissGesture: UIGestureRecognizerRepresentable {
             shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
             // 优先判断是否为顶部下滑或左缘右滑；若不是立即放行给 ScrollView 正常滚动/翻页
-            enabled && (otherGestureRecognizer is UIPanGestureRecognizer)
+            enabled && (otherGestureRecognizer.view as? UIScrollView)?.panGestureRecognizer === otherGestureRecognizer
         }
     }
 
@@ -512,8 +480,11 @@ private struct InteractiveDismissGesture: UIGestureRecognizerRepresentable {
         switch recognizer.state {
         case .began, .changed:
             onChanged(CGSize(width: t.x, height: t.y), mode)
-        case .ended, .cancelled, .failed:
+        case .ended:
             onEnded(CGSize(width: t.x, height: t.y), CGSize(width: v.x, height: v.y), mode)
+            context.coordinator.activeMode = .none
+        case .cancelled, .failed:
+            onEnded(.zero, .zero, .none)
             context.coordinator.activeMode = .none
         default:
             break
@@ -526,6 +497,8 @@ private struct InteractiveDismissModifier: ViewModifier {
     var canPullDown: () -> Bool
     var onChanged: (_ translation: CGSize, _ mode: DismissDragMode) -> Void
     var onEnded: (_ translation: CGSize, _ velocity: CGSize, _ mode: DismissDragMode) -> Void
+    @State private var initialMode: DismissDragMode?
+    @GestureState private var dragging = false
 
     func body(content: Content) -> some View {
         // 绝不用 `if enabled` 包裹 content：否则 phase 切换时会改写结构性身份，导致整棵详情页被销毁重建！
@@ -539,7 +512,23 @@ private struct InteractiveDismissModifier: ViewModifier {
                 )
             )
         } else {
-            content
+            // iOS 17 由 ScrollView 处理滚动。只在起手时判断一次，避免滚回顶部时顺带退出。
+            content.simultaneousGesture(
+                DragGesture()
+                    .updating($dragging) { _, dragging, _ in dragging = true }
+                    .onChanged { value in
+                        guard enabled, initialMode == nil else { return }
+                        initialMode = .resolve(start: value.startLocation, motion: value.translation, atTop: canPullDown())
+                    }
+                    .onEnded { value in
+                        defer { initialMode = nil }
+                        guard enabled, initialMode == .pullDown else { return }
+                        onEnded(value.translation, value.velocity, .pullDown)
+                    }
+            )
+            .onChange(of: dragging) { _, dragging in
+                if !dragging { initialMode = nil }
+            }
         }
     }
 }
@@ -562,17 +551,7 @@ struct TicketDetailPresenter: View {
         _currentRecordID = State(initialValue: session.record.id)
     }
 
-    private var dragDistance: CGFloat {
-        switch dragMode {
-        case .pullDown: max(0, dragOffset.height)
-        case .edgeBack: max(0, dragOffset.width)
-        case .none: 0
-        }
-    }
-
-    private var dragProgress: CGFloat {
-        min(max(dragDistance / 280, 0), 1)
-    }
+    private var dragProgress: CGFloat { controller.interactiveDismissProgress }
 
     private var cardCornerRadius: CGFloat {
         // 连续从 0 平滑变到 38，无任何阶跃跳变
@@ -580,28 +559,14 @@ struct TicketDetailPresenter: View {
     }
 
     private var detailOpacity: Double {
-        switch controller.phase {
-        case .entering:
-            return controller.enterLaunched ? 1 : 0
-        case .presented:
-            return 1
-        case .dismissing:
-            return controller.dismissLaunched ? 0 : 1
-        }
+        controller.enterLaunched && !controller.dismissLaunched ? 1 : 0
     }
 
     private var detailScale: CGFloat {
-        switch controller.phase {
-        case .entering:
-            return 1
-        case .presented:
-            return 1 - dragProgress * 0.14
-        case .dismissing:
-            if controller.dismissFlight?.endTarget != nil {
-                return 1 - dragProgress * 0.14
-            }
-            return controller.dismissLaunched ? 0.88 : (1 - dragProgress * 0.14)
+        if controller.phase == .dismissing, controller.dismissFlight == nil, controller.dismissLaunched {
+            return 0.88
         }
+        return 1 - dragProgress * 0.14
     }
 
     private var detailTranslation: CGSize {
@@ -614,7 +579,7 @@ struct TicketDetailPresenter: View {
             .zero
         }
         if controller.phase == .dismissing,
-           controller.dismissFlight?.endTarget == nil,
+           controller.dismissFlight == nil,
            controller.dismissLaunched {
             return CGSize(width: live.width, height: live.height + 110)
         }
@@ -622,15 +587,7 @@ struct TicketDetailPresenter: View {
     }
 
     private var topBarOpacity: Double {
-        switch controller.phase {
-        case .entering:
-            // 由外层 detailOpacity 统一淡入，不做嵌套二次淡入避免闪烁
-            return 1
-        case .presented:
-            return Double(max(0, 1 - dragProgress * 2.4))
-        case .dismissing:
-            return 0
-        }
+        controller.isClosing ? 0 : Double(max(0, 1 - dragProgress * 2.4))
     }
 
     var body: some View {
@@ -651,75 +608,57 @@ struct TicketDetailPresenter: View {
                     overlaySafeInsets: effectiveSafeInsets,
                     overlayTopBarOpacity: topBarOpacity,
                     onCurrentChange: { currentRecordID = $0 },
-                    onScrollAtTopChange: { controller.detailScrollAtTop = $0 },
+                    onScrollAtTopChange: { atTop in
+                        controller.detailScrollAtTop = atTop
+                        if !atTop { controller.finishEntering() }
+                    },
                     onOverlayClose: { triggerDismiss() },
-                    onDeleteClose: { controller.dismiss(currentID: currentRecordID, record: nil, match: nil, animated: false) }
+                    onDeleteClose: controller.dismissImmediately
                 )
                 .frame(width: fullGeo.size.width, height: fullGeo.size.height)
                 .clipShape(RoundedRectangle(cornerRadius: cardCornerRadius, style: .continuous))
                 .shadow(color: .black.opacity(dragProgress > 0.005 ? 0.3 : 0), radius: 24, y: 12)
                 .scaleEffect(detailScale)
                 .offset(x: detailTranslation.width, y: detailTranslation.height)
-                .opacity(detailOpacity)
+                // 淡入只改变画面，顶栏从首帧起就能接收点击。
+                .visualEffect { [detailOpacity] content, _ in
+                    content.opacity(detailOpacity)
+                }
                 .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.38).delay(0.03), value: controller.enterLaunched)
                 .animation(.easeOut(duration: 0.22), value: controller.dismissLaunched)
-                .allowsHitTesting(controller.phase == .presented)
-                .modifier(
-                    InteractiveDismissModifier(
-                        enabled: controller.phase == .presented,
-                        canPullDown: { controller.detailScrollAtTop },
-                        onChanged: { translation, mode in
-                            dragMode = mode
-                            dragOffset = translation
-                            let dist: CGFloat = mode == .pullDown ? max(0, translation.height) : max(0, translation.width)
-                            controller.interactiveDismissProgress = min(max(dist / 280, 0), 1)
-                        },
-                        onEnded: { translation, velocity, mode in
-                            let shouldDismiss: Bool = switch mode {
-                            case .pullDown:
-                                translation.height > 90 || velocity.height > 550
-                            case .edgeBack:
-                                translation.width > 85 || velocity.width > 550
-                            case .none:
-                                false
-                            }
-                            if shouldDismiss {
-                                triggerDismiss()
-                            } else {
-                                withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
-                                    dragOffset = .zero
-                                    dragMode = .none
-                                    controller.interactiveDismissProgress = 0
-                                }
-                            }
-                        }
-                    )
-                )
+                .allowsHitTesting(!controller.isClosing)
+                .accessibilityHidden(controller.isClosing)
 
                 // 2. 进入动画：自带独立 GeometryReader 量取自身 .global 原点，彻底杜绝状态栏高度错位
-                if controller.phase == .entering {
+                if controller.showsEntryOverlay {
                     HeroEnterOverlay(
                         session: session,
-                        launched: controller.enterLaunched,
-                        targetPosterFrame: controller.targetPosterFrame
+                        launched: controller.enterLaunched && !controller.dismissLaunched,
+                        targetPosterFrame: controller.targetPosterFrame,
+                        scale: detailScale,
+                        translation: detailTranslation
                     )
                     .frame(width: fullGeo.size.width, height: fullGeo.size.height)
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
 
                 // 3. 退出动画：自带独立 GeometryReader 量取自身 .global 原点，确保 0pt 精准飞回
-                if controller.phase == .dismissing,
-                   let flight = controller.dismissFlight,
-                   let endTarget = flight.endTarget {
-                    PosterReturnOverlay(
-                        flight: flight,
-                        endTarget: endTarget,
-                        launched: controller.dismissLaunched
-                    )
+                if let flight = controller.dismissFlight {
+                    PosterReturnOverlay(flight: flight, launched: controller.dismissLaunched)
                     .frame(width: fullGeo.size.width, height: fullGeo.size.height)
                     .allowsHitTesting(false)
+                    .accessibilityHidden(true)
                 }
             }
+            // 手势留在固定的全屏画布上。海报入场、详情淡出或被拖出屏幕后，触点仍属于这一层。
+            .contentShape(Rectangle())
+            .modifier(InteractiveDismissModifier(
+                enabled: !controller.isClosing,
+                canPullDown: { controller.detailScrollAtTop },
+                onChanged: updateDrag,
+                onEnded: endDrag
+            ))
             .onAppear {
                 safeInsets = TicketTransitionController.windowSafeAreaInsets()
             }
@@ -728,13 +667,40 @@ struct TicketDetailPresenter: View {
             }
         }
         .ignoresSafeArea()
+        .accessibilityAddTraits(.isModal)
+    }
+
+    private func updateDrag(_ translation: CGSize, _ mode: DismissDragMode) {
+        guard !controller.isClosing else { return }
+        dragMode = mode
+        dragOffset = translation
+        let distance = mode == .pullDown ? translation.height : translation.width
+        controller.interactiveDismissProgress = min(max(distance / 280, 0), 1)
+    }
+
+    private func endDrag(_ translation: CGSize, _ velocity: CGSize, _ mode: DismissDragMode) {
+        guard !controller.isClosing else { return }
+        let shouldDismiss = switch mode {
+        case .pullDown: translation.height > 90 || velocity.height > 550
+        case .edgeBack: translation.width > 85 || velocity.width > 550
+        case .none: false
+        }
+        if shouldDismiss {
+            triggerDismiss()
+        } else {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+                dragOffset = .zero
+                dragMode = .none
+                controller.interactiveDismissProgress = 0
+            }
+        }
     }
 
     private func triggerDismiss() {
         let library = store.library
         let rec = library.record(id: currentRecordID)
         let match = rec.flatMap { library.poster(for: $0) }
-        controller.dismiss(currentID: currentRecordID, record: rec, match: match, animated: true)
+        controller.dismiss(record: rec, match: match)
     }
 }
 
@@ -744,6 +710,8 @@ private struct HeroEnterOverlay: View {
     let session: TicketTransitionController.Session
     let launched: Bool
     let targetPosterFrame: CGRect
+    let scale: CGFloat
+    let translation: CGSize
 
     private var isTicketTear: Bool {
         if case .ticketTear = session.sourceKind { return true }
@@ -816,6 +784,9 @@ private struct HeroEnterOverlay: View {
                         x: launched ? endRect.midX : startRect.midX,
                         y: launched ? endRect.midY : startRect.midY
                     )
+                    // 入场中途下拉时，飞行中的海报与详情页共用同一个缩放中心和位移。
+                    .scaleEffect(launched ? scale : 1)
+                    .offset(launched ? translation : .zero)
                     .animation(flightCurve, value: launched)
             }
         }
@@ -885,11 +856,11 @@ private struct HeroEnterOverlay: View {
 
 private struct PosterReturnOverlay: View {
     let flight: TicketTransitionController.DismissFlight
-    let endTarget: HeroPosterTarget
     let launched: Bool
 
     var body: some View {
         GeometryReader { ownGeo in
+            let endTarget = flight.endTarget
             let origin = ownGeo.frame(in: .global).origin
             let startRect = flight.startFrame.offsetBy(dx: -origin.x, dy: -origin.y)
             let endRect = endTarget.posterFrame.offsetBy(dx: -origin.x, dy: -origin.y)

@@ -74,6 +74,7 @@ struct HomeView: View {
             }
             // 时间轴代替系统滚动条
             .scrollIndicators(.hidden)
+            .scrollDisabled(ticketTransition?.isActive == true)
             .onGeometryChange(for: CGFloat.self) { $0.size.width - 32 } action: { contentWidth = $0 }
             .overlay {
                 if feed.rows.count > 12 {
@@ -82,8 +83,6 @@ struct HomeView: View {
                     }
                     .padding(.top, 8)
                     .padding(.bottom, 88)
-                    // 详情页打开或退出动画期间禁用底层时间轴触控，防止误触滑走列表导致返程坐标错位
-                    .allowsHitTesting(!(ticketTransition?.isActive ?? false))
                 }
             }
         }
@@ -169,7 +168,7 @@ struct HomeView: View {
             match: match,
             zoom: zoom,
             sourceID: source,
-            posterHidden: ticketTransition?.hidesHomePoster(for: record.id) ?? false,
+            posterHidden: ticketTransition?.hidesPoster(for: record.id) ?? false,
             onPosterFrameChange: { ticketTransition?.registerPosterTile($0, cornerRadius: 9, for: record.id) },
             onDisappear: { ticketTransition?.unregisterHomeTarget(for: record.id) }
         ) { posterFrame in
@@ -199,7 +198,7 @@ struct HomeView: View {
             ordinal: ordinal,
             height: cardHeight,
             wholeHidden: ticketTransition?.hidesWholeTicketCard(for: record.id) ?? false,
-            posterHidden: ticketTransition?.hidesHomePoster(for: record.id) ?? false,
+            posterHidden: ticketTransition?.hidesPoster(for: record.id) ?? false,
             onFrameChange: { ticketTransition?.registerTicketCard($0, height: cardHeight, for: record.id) },
             onDisappear: { ticketTransition?.unregisterHomeTarget(for: record.id) }
         ) { cardFrame in

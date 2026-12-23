@@ -82,7 +82,7 @@ struct MovieDetailPager: View {
             .scrollTargetBehavior(.paging)
             .scrollIndicators(.hidden)
             .scrollPosition(id: $current)
-            .modifier(KeepsPageAligned(current: current, proxy: proxy))
+            .modifier(KeepsPageAligned(current: current, proxy: proxy, overlayController: overlayController))
         }
         .hidesTopScrollEdgeEffect()
         // 相邻那页不从两侧安全区（Duo 右边的状态栏一列、横屏时的刘海两侧）露出来
@@ -426,9 +426,10 @@ struct MovieDetailView: View {
 
     var body: some View {
         let library = store.library
-        let hidePoster = ticketTransition?.hidesDetailPoster(for: recordID) ?? false
+        let hidePoster = ticketTransition?.hidesPoster(for: recordID) ?? false
         let entering = ticketTransition?.phase == .entering && ticketTransition?.session?.record.id == recordID
         let showContent = !entering || (ticketTransition?.enterLaunched ?? true)
+        let topObserver = ScrollAtTopObserver(active: isCurrentPage, onAtTopChange: onScrollAtTopChange)
         if let record = library.record(id: recordID) {
             let match = library.poster(for: record)
             let ticket = TicketStub(
@@ -459,6 +460,7 @@ struct MovieDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.leading, leadingSafeInset)
                     .padding(.trailing, trailingSafeInset)
+                    .modifier(topObserver)
                 } else {
                     VStack(spacing: 26) {
                         poster(match, title: record.title, width: 210, hidden: hidePoster)
@@ -480,9 +482,9 @@ struct MovieDetailView: View {
                     .frame(maxWidth: .infinity)
                     .padding(.leading, leadingSafeInset)
                     .padding(.trailing, trailingSafeInset)
+                    .modifier(topObserver)
                 }
             }
-            .modifier(ScrollAtTopObserver(active: isCurrentPage, onAtTopChange: onScrollAtTopChange))
         } else {
             ContentUnavailableView("这条记录已删除", systemImage: "film")
         }
@@ -583,11 +585,11 @@ private struct ScrollAtTopObserver: ViewModifier {
     @State private var atTop = true
 
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *), let onAtTopChange {
+        if let onAtTopChange {
             content
-                .onScrollGeometryChange(for: Bool.self) { geo in
-                    (geo.contentOffset.y + geo.contentInsets.top) <= 4
-                } action: { _, value in
+                .onGeometryChange(for: Bool.self) { geo in
+                    geo.frame(in: .scrollView(axis: .vertical)).minY >= -4
+                } action: { value in
                     atTop = value
                     if active { onAtTopChange(value) }
                 }
@@ -608,6 +610,7 @@ private struct ScrollAtTopObserver: ViewModifier {
 private struct KeepsPageAligned: ViewModifier {
     let current: String?
     let proxy: ScrollViewProxy
+    let overlayController: TicketTransitionController?
 
     @State private var idle = true
 
@@ -616,6 +619,7 @@ private struct KeepsPageAligned: ViewModifier {
             content
                 .onScrollPhaseChange { _, phase in
                     idle = phase == .idle
+                    if phase == .interacting { overlayController?.finishEntering() }
                 }
                 .onScrollGeometryChange(for: PagerLayout.self) { geometry in
                     PagerLayout(pageWidth: geometry.containerSize.width, contentWidth: geometry.contentSize.width)
@@ -624,8 +628,12 @@ private struct KeepsPageAligned: ViewModifier {
                     proxy.scrollTo(current, anchor: .leading)
                 }
         } else {
-            // iOS 17 读不到滚动几何和滚动阶段，保持原样
+            // iOS 17 通过容器宽度对齐初始页，用页码变化判断翻页。
             content
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
+                    if let current { proxy.scrollTo(current, anchor: .leading) }
+                }
+                .onChange(of: current) { _, _ in overlayController?.finishEntering() }
         }
     }
 }
@@ -645,26 +653,22 @@ private struct HorizontalClip: Shape {
 /// 平滑过渡的虚化海报背景：旧背景 100% 不透明托底，新背景在上方从 0 → 1 线性叠化，
 /// 任意过渡时刻总不透明度恒为 1，左右翻页背景色自然过渡、彻底不闪黑
 private struct CrossfadingBackdrop: View {
-    let recordID: String
-    let path: String?
-    let title: String
-
+    private let layer: Layer
     @State private var current: Layer
     @State private var previous: Layer?
-    @State private var shouldAnimateCurrent = false
     @State private var cleanupTask: Task<Void, Never>?
 
-    private struct Layer: Equatable {
-        let id: String
+    // 同一条记录改名或重新匹配海报时，背景也要随之切换。
+    private struct Layer: Hashable {
+        let recordID: String
         let path: String?
         let title: String
     }
 
     init(recordID: String, path: String?, title: String) {
-        self.recordID = recordID
-        self.path = path
-        self.title = title
-        _current = State(initialValue: Layer(id: recordID, path: path, title: title))
+        let layer = Layer(recordID: recordID, path: path, title: title)
+        self.layer = layer
+        _current = State(initialValue: layer)
     }
 
     var body: some View {
@@ -672,33 +676,25 @@ private struct CrossfadingBackdrop: View {
             Palette.background
             if let previous {
                 Backdrop(path: previous.path, title: previous.title)
-                    .id(previous.id)
+                    .id(previous)
             }
             CrossfadeInBackdrop(
                 path: current.path,
                 title: current.title,
-                animateIn: shouldAnimateCurrent
+                animateIn: previous != nil
             )
-            .id(current.id)
+            .id(current)
         }
         .ignoresSafeArea()
-        .onChange(of: recordID) { _, newID in
-            let next = Layer(id: newID, path: path, title: title)
-            guard next != current else { return }
+        .onChange(of: layer) { _, next in
             cleanupTask?.cancel()
             previous = current
-            shouldAnimateCurrent = true
             current = next
             // 淡入完全覆盖后释放旧层，此时 current 已是 100% 不透明，卸载完全不可见
             cleanupTask = Task {
                 try? await Task.sleep(for: .milliseconds(520))
                 guard !Task.isCancelled else { return }
                 previous = nil
-            }
-        }
-        .onChange(of: path) { _, newPath in
-            if current.id == recordID, current.path != newPath {
-                current = Layer(id: recordID, path: newPath, title: title)
             }
         }
     }
@@ -755,8 +751,9 @@ private struct Backdrop: View {
                         .resizable()
                         .scaledToFill()
                 } else {
-                    // 未下载完成时先用同片名色调的文字海报做虚化底，绝不闪暗灰/纯黑
+                    // 先把文字和底色合成整张海报，避免不透明模糊把字形周围的透明区域变成黑块。
                     TypographicPoster(title: title)
+                        .compositingGroup()
                 }
             }
             .frame(height: 560)

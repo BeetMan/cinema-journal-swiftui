@@ -449,6 +449,7 @@ private struct CinemaResultRow: View {
                     .foregroundStyle(Palette.muted)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.vertical, 2)
     }
 }

@@ -77,6 +77,7 @@ struct ContentView: View {
 
     var body: some View {
         let recession = ticketTransition.backgroundRecession
+        let detailActive = ticketTransition.isActive
         ZStack {
             NavigationStack(path: $path) {
                 Group {
@@ -99,6 +100,7 @@ struct ContentView: View {
                     }
                 }
                 .background(Palette.background)
+                .accessibilityHidden(detailActive)
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationDestination(for: DetailRoute.self) { route in
                     if route.transition == .zoom {
@@ -134,6 +136,7 @@ struct ContentView: View {
                                     .foregroundStyle(Palette.ink)
                             }
                             .accessibilityLabel("观影统计")
+                            .disabled(detailActive)
                         }
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
@@ -145,13 +148,15 @@ struct ContentView: View {
                                     .foregroundStyle(Palette.ink)
                             }
                             .accessibilityLabel("搜索与筛选")
+                            .disabled(detailActive)
                         }
-                        syncButton
-                        moreMenu
+                        syncButton.disabled(detailActive)
+                        moreMenu.disabled(detailActive)
                     }
                 }
             }
-            // 详情页展开时首页柔和压暗（不缩放 NavigationStack，避免顶部导航栏与状态栏脱节露边）
+            // 从点击影片到海报飞回，整层首页（含系统导航栏）都留在原位，不接收操作。
+            .allowsHitTesting(!detailActive)
             .overlay {
                 Color.black
                     .opacity(recession * 0.25)
@@ -161,7 +166,7 @@ struct ContentView: View {
             .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.4), value: ticketTransition.enterLaunched)
             .animation(.spring(response: 0.36, dampingFraction: 0.9), value: ticketTransition.dismissLaunched)
 
-            if showFAB {
+            if showFAB && !detailActive {
                 AddRecordFAB(
                     diameter: hasTrailingRail ? 48 : 56,
                     onAdd: { sheet = .add },
@@ -172,8 +177,6 @@ struct ContentView: View {
                 .padding(.bottom, hasTrailingRail ? 24 : 16)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
                 .ignoresSafeArea(.container, edges: hasTrailingRail ? .trailing : [])
-                .allowsHitTesting(ticketTransition.session == nil)
-                .opacity(ticketTransition.session == nil ? 1 : 0)
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
             }
 
@@ -185,7 +188,7 @@ struct ContentView: View {
         .animation(.snappy(duration: 0.24), value: showFAB)
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeAreaInsets = $0 }
         .overlay(alignment: .bottom) {
-            if let pending = store.pendingUndo, ticketTransition.session == nil {
+            if let pending = store.pendingUndo, !detailActive {
                 UndoDeleteToast(
                     title: pending.record.title,
                     onUndo: {
@@ -265,7 +268,7 @@ struct ContentView: View {
         guard sheet == nil, !sharedQueue.isEmpty else { return }
         let next = sharedQueue.removeFirst()
         if ticketTransition.isActive {
-            ticketTransition.dismiss(currentID: nil, record: nil, match: nil, animated: false)
+            ticketTransition.dismissImmediately()
         }
         sheet = .addShared(id: UUID(), image: next)
     }
