@@ -330,9 +330,14 @@ final class TicketTransitionController {
         }
 
         if let record, let (frame, target) = landing(for: record.id) {
+            // 原片返回时直接复用会话已缓存的封面，松手帧不再重复取图；翻页后的新记录才回查缓存。
+            let reuseSession = record.id == session.record.id
+            let cachedPoster = reuseSession
+                ? session.cachedPoster
+                : PosterLoader.shared.bestCachedImage(for: match?.poster)
             dismissFlight = DismissFlight(
                 record: record,
-                cachedPoster: PosterLoader.shared.bestCachedImage(for: match?.poster),
+                cachedPoster: cachedPoster,
                 posterFrame: frame,
                 endTarget: target
             )
@@ -668,8 +673,19 @@ private struct TicketDetailPresenter: View {
 
     private func triggerDismiss() {
         let library = store.library
-        let rec = library.record(id: currentRecordID)
-        let match = rec.flatMap { library.poster(for: $0) }
+        // 松手帧复用会话已持有的记录与海报匹配，避免在首帧重复查模型库；翻页到新记录才回查。
+        let rec: MovieRecord?
+        if currentRecordID == controller.session?.record.id {
+            rec = controller.session?.record
+        } else {
+            rec = library.record(id: currentRecordID)
+        }
+        let match: PosterMatch?
+        if rec?.id == controller.session?.record.id {
+            match = controller.session?.match
+        } else {
+            match = rec.flatMap { library.poster(for: $0) }
+        }
         controller.dismiss(record: rec, match: match)
     }
 }
@@ -763,8 +779,13 @@ private struct DetailCardMotion: ViewModifier {
             .coordinateSpace(name: TicketTransitionController.Space.page)
             .clipShape(crop)
             .background {
-                crop.fill(Palette.background)
-                    .shadow(color: .black.opacity(lifted * 0.3), radius: 24, y: 12)
+                // 收回/反向阶段 lifted 为 0，阴影完全透明，跳过阴影修饰以省掉一次离屏 passes。
+                if lifted > 0 {
+                    crop.fill(Palette.background)
+                        .shadow(color: .black.opacity(lifted * 0.3), radius: 24, y: 12)
+                } else {
+                    crop.fill(Palette.background)
+                }
             }
             .overlay {
                 if let flight {
