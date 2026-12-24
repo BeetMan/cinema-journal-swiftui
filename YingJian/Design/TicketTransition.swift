@@ -896,6 +896,10 @@ private struct DetailCardMotion: ViewModifier {
                 }
             }
             .offset(controller.returnOffset)
+            // 图层路径下整张详情卡（含内部海报淡出与虚化底卡）立即让位给 PosterReturnLayer，
+            // 避免详情内海报随 opacity 淡出时轨迹与 CA 图层插值不一致而露出叠影。
+            .opacity(layerActive ? 0 : 1)
+            .animation(nil, value: layerActive)
     }
 }
 
