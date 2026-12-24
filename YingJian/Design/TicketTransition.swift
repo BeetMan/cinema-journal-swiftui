@@ -635,6 +635,15 @@ private struct TicketDetailPresenter: View {
                     .frame(width: fullGeo.size.width, height: fullGeo.size.height)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
+
+                PosterReturnFlight(
+                    controller: controller,
+                    session: session,
+                    page: fullGeo.frame(in: .global)
+                )
+                .frame(width: fullGeo.size.width, height: fullGeo.size.height)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
             }
             .onAppear {
                 safeInsets = TicketTransitionController.windowSafeAreaInsets()
@@ -708,6 +717,76 @@ private struct DetailEntryFlight: View {
     }
 }
 
+/// 显式 Core Animation 返回图层：仅在 dismissing、有飞行会话、缓存封面非空、落点可见时挂载。
+/// 坐标由 B 换算到画布本地空间（与 DetailCardMotion 的 `page` 一致）；背景仍由 DetailCardMotion 收拢。
+private struct PosterReturnFlight: View {
+    let controller: TicketTransitionController
+    let session: TicketTransitionController.Session
+    let page: CGRect
+
+    @ViewBuilder
+    var body: some View {
+        if controller.phase == .dismissing,
+           controller.session?.id == session.id,
+           let flight = controller.dismissFlight,
+           let image = flight.cachedPoster {
+            let drag = controller.drag
+            let poster = flight.posterFrame
+            // 松手当帧海报已随拖动做了中心锚点缩放与位移，图层起点必须包含这部分变换。
+            let s = drag.scale
+            let center = CGPoint(x: page.width / 2, y: page.height / 2)
+            let scaledCenter = CGPoint(
+                x: center.x + s * (poster.midX - center.x) + drag.offset.width,
+                y: center.y + s * (poster.midY - center.y) + drag.offset.height
+            )
+            let startSize = CGSize(width: poster.width * s, height: poster.height * s)
+            let startRect = CGRect(
+                x: scaledCenter.x - startSize.width / 2,
+                y: scaledCenter.y - startSize.height / 2,
+                width: startSize.width,
+                height: startSize.height
+            )
+
+            let targetGlobal = flight.endTarget.posterFrame
+            let endRect = CGRect(
+                x: targetGlobal.minX - page.minX,
+                y: targetGlobal.minY - page.minY,
+                width: targetGlobal.width,
+                height: targetGlobal.height
+            )
+
+            let duration = max(0.05, 0.36 - 0.1 * drag.progress)
+            let startRadii = RectangleCornerRadii(
+                topLeading: 14, bottomLeading: 14, bottomTrailing: 14, topTrailing: 14
+            )
+            let endRadii = flight.endTarget.cornerRadii
+            let isTicket = flight.endTarget.isTicket
+
+            PosterReturnLayer(
+                sessionID: session.id,
+                image: image,
+                startRect: startRect,
+                endRect: endRect,
+                startRadii: startRadii,
+                endRadii: endRadii,
+                duration: duration,
+                returnOffset: controller.returnOffset,
+                frameRate: PosterReturnFrameRate(
+                    enabled: controller.refreshRate.isEnabled,
+                    maximumFPS: controller.refreshRate.maximumFPS
+                ),
+                onComplete: { [weak controller] sid in
+                    guard let controller, controller.session?.id == sid, controller.isClosing else { return }
+                    controller.dismissImmediately()
+                },
+                endShadowOpacity: isTicket ? 0 : 0.16,
+                endShadowRadius: 26,
+                endShadowY: 5
+            )
+        }
+    }
+}
+
 /// 裁切边界在详情画布内插值，整页和封面共用一个图层变换。
 private struct DetailCrop: Shape {
     var frame: CGRect
@@ -772,6 +851,8 @@ private struct DetailCardMotion: ViewModifier {
 
         let closing = controller.isClosing
         let lifted = closing ? 0 : min(drag.progress * 2, 1)
+        // 显式图层路径：有缓存封面的返回走 C 的 PosterReturnLayer，SwiftUI 飞行封面与事务收尾都让位给图层回调。
+        let layerActive = controller.phase == .dismissing && flight?.cachedPoster != nil
         let landing: Animation = controller.phase == .reversing
             ? session.origin.flightCurve
             : .timingCurve(0.30, 0.12, 0.32, 1, duration: 0.36 - 0.1 * drag.progress)
@@ -788,8 +869,8 @@ private struct DetailCardMotion: ViewModifier {
                 }
             }
             .overlay {
-                if let flight {
-                    // 海报可以部分滚出屏幕。只裁切下面的纸面，缩回时让完整封面随画布一起进入屏幕。
+                if let flight, flight.cachedPoster == nil {
+                    // 无缓存图（文字封面）继续走 SwiftUI 封面；有缓存图时由 PosterReturnLayer 承载飞行封面，避免双海报。
                     StaticPosterView(image: flight.cachedPoster, title: flight.record.title)
                         .frame(width: flight.posterFrame.width, height: flight.posterFrame.height)
                         .clipped()
@@ -807,6 +888,8 @@ private struct DetailCardMotion: ViewModifier {
             .transaction(value: closing) { [weak controller, id = session.id] transaction in
                 guard closing else { return }
                 transaction.animation = landing
+                // 图层路径下统一由 PosterReturnLayer 的 onComplete 收尾，避免原事务 completion 提前拆走海报/详情。
+                guard !layerActive else { return }
                 transaction.addAnimationCompletion {
                     guard let controller, controller.session?.id == id, controller.isClosing else { return }
                     controller.dismissImmediately()

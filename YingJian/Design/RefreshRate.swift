@@ -8,6 +8,11 @@ final class RefreshRateController: NSObject {
     private(set) var maximum = 0
     private(set) var lastCallbackRate: Int?
 
+    /// 供转场图层读取的只读高刷开关状态（是否开启且屏幕支持 >60Hz）。
+    var isEnabled: Bool { enabled }
+    /// 供转场图层读取的屏幕上限帧率。
+    var maximumFPS: Int { maximum }
+
     @ObservationIgnored var detailInMotion = false {
         didSet { if detailInMotion != oldValue { updateLink() } }
     }
