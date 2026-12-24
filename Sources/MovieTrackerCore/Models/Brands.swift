@@ -106,6 +106,11 @@ private let screenBrands: [FormatBrand] = [
     .dolbyVisionAtmos, .dolbyCinema, .cinity, .cled, .imax, .cgs, .onyx, .mx4d, .fourDX, .screenX, .luxe, .dolbyVision,
 ]
 private let soundBrands: [FormatBrand] = [.dolbyAtmos, .dtsX]
+private let hallBrands = screenBrands + soundBrands
+// 先删长词，避免把组合品牌拆开。词表和分隔符由所有记录共用。
+private let formatWords = (FormatBrand.allCases.flatMap(\.words) + ["2d", "3d", "影厅", "厅"])
+    .sorted { $0.count > $1.count }
+private let formatSeparators = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "/／·•,，、+＋|｜()（）"))
 
 extension FormatBrand {
     /// 标签用的品牌色（0xRRGGBB），和统计里制式类别的颜色一致
@@ -231,7 +236,7 @@ public func filmFormat(_ format: String) -> FilmFormat {
 public func specialHall(_ special: String?) -> SpecialHall? {
     let s = (special ?? "").precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespaces)
     guard !s.isEmpty else { return nil }
-    var brand = (screenBrands + soundBrands).first { $0.isMentioned(in: s) }
+    var brand = hallBrands.first { $0.isMentioned(in: s) }
     // 「杜比视界·全景声厅」（非杜比影院）：即使中间隔了其他分隔符或空格，也统一归为 dolbyVisionAtmos
     if (brand == nil || brand == .dolbyVision || brand == .dolbyAtmos),
        !FormatBrand.dolbyCinema.isMentioned(in: s),
@@ -245,11 +250,9 @@ public func specialHall(_ special: String?) -> SpecialHall? {
 /// 删掉认得的字眼后剩下的部分；什么都不剩为 nil
 private func leftover(_ text: String) -> String? {
     var rest = text
-    let known = FormatBrand.allCases.flatMap(\.words) + ["2d", "3d", "影厅", "厅"]
-    for word in known.sorted(by: { $0.count > $1.count }) {
+    for word in formatWords {
         rest = rest.replacingOccurrences(of: word, with: " ", options: .caseInsensitive)
     }
-    let separators = CharacterSet.whitespaces.union(CharacterSet(charactersIn: "/／·•,，、+＋|｜()（）"))
-    let tokens = rest.components(separatedBy: separators).filter { !$0.isEmpty }
+    let tokens = rest.components(separatedBy: formatSeparators).filter { !$0.isEmpty }
     return tokens.isEmpty ? nil : tokens.joined(separator: " ")
 }

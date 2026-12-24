@@ -212,7 +212,9 @@ struct FormatTags: View {
 
     enum Part { case film, sound, hall }
 
-    let record: MovieRecord
+    let film: FilmFormat
+    let hall: SpecialHall?
+    let date: String
     var look: Look = .outline
     var fontSize: CGFloat = 12
     var parts: [Part] = [.film, .sound, .hall]
@@ -240,10 +242,9 @@ struct FormatTags: View {
     /// 摘要卡片（同时展示制式与特效厅）下，若拷贝与影厅属于同一品牌族（或无品牌的同名科教厅如球幕），
     /// 合并为单个影厅主标 + 独立 2D/3D 徽章，避免 [IMAX] [2D] [IMAX GT 激光]、[CINITY] [2D] [CINITY LED]、[4DX] [3D] [4DX] 等重复 Logo
     private var activeMergedHall: SpecialHall? {
-        guard parts.contains(.film), parts.contains(.hall), let hall = record.hallTag else {
+        guard parts.contains(.film), parts.contains(.hall), let hall else {
             return nil
         }
-        let film = record.formatTag
         if let fb = film.brand, let hb = hall.brand {
             if fb == hb { return hall }
             if isDolbyCinemaSeries(fb), isDolbyCinemaSeries(hb) { return hall }
@@ -289,7 +290,6 @@ struct FormatTags: View {
     }
 
     private var items: [Item] {
-        let film = record.formatTag
         var items: [Item] = []
 
         if let hall = activeMergedHall {
@@ -333,10 +333,10 @@ struct FormatTags: View {
                 }
             case .sound:
                 // 影厅本身已经是同一个声音品牌（如杜比全景声厅 / DTS:X 厅）且两栏同时显示时，避免画两个相同 Logo
-                let skipHallSound = parts.contains(.hall) ? record.hallTag?.brand : nil
+                let skipHallSound = parts.contains(.hall) ? hall?.brand : nil
                 items += film.sound.filter { $0 != skipHallSound }.map(Item.sound)
             case .hall:
-                if let hall = record.hallTag {
+                if let hall {
                     let display = hallDisplay(for: hall)
                     items.append(.hall(hall.brand, display.caption, display.color))
                 }
@@ -349,7 +349,6 @@ struct FormatTags: View {
 
     /// 读屏念的只含 parts 里的部分（票根上影厅、制式两栏各念各的）；省掉没画的也照念
     private var spokenText: String {
-        let film = record.formatTag
         if let hall = activeMergedHall {
             var spoken = ["特效厅 " + hall.spokenText]
             let dimAndExtra = [film.dimension, film.extra].compactMap { $0 }.joined(separator: " ")
@@ -365,12 +364,12 @@ struct FormatTags: View {
         var words: [String] = []
         if parts.contains(.film) { words += [film.brand?.spokenName, film.dimension, film.extra].compactMap { $0 } }
         if parts.contains(.sound) {
-            let skipHallSound = parts.contains(.hall) ? record.hallTag?.brand : nil
+            let skipHallSound = parts.contains(.hall) ? hall?.brand : nil
             words += film.sound.filter { $0 != skipHallSound }.map(\.spokenName)
         }
         var spoken: [String] = []
         if !words.isEmpty { spoken.append("制式 " + words.joined(separator: " ")) }
-        if parts.contains(.hall), let hall = record.hallTag { spoken.append("特效厅 " + hall.spokenText) }
+        if parts.contains(.hall), let hall { spoken.append("特效厅 " + hall.spokenText) }
         return spoken.joined(separator: "，")
     }
 
@@ -389,7 +388,7 @@ struct FormatTags: View {
     private func chip(_ item: Item) -> some View {
         switch item {
         case .film(let brand, let caption, let color), .hall(let brand, let caption, let color):
-            capsule(color: color) { BrandLabel(brand: brand, text: caption, fontSize: fontSize, date: record.date) }
+            capsule(color: color) { BrandLabel(brand: brand, text: caption, fontSize: fontSize, date: date) }
         case .dimension(let dim):
             capsule(color: formatBrandColor(dim == "3D" ? "普通 3D" : "普通 2D"), horizontalPadding: fontSize * 0.56) {
                 Text(verbatim: dim)
@@ -397,7 +396,7 @@ struct FormatTags: View {
                     .monospacedDigit()
             }
         case .sound(let brand):
-            capsule(color: brand.colorHex) { FormatLogo(brand: brand, height: fontSize * 0.8, date: record.date) }
+            capsule(color: brand.colorHex) { FormatLogo(brand: brand, height: fontSize * 0.8, date: date) }
         }
     }
 
@@ -411,6 +410,15 @@ struct FormatTags: View {
             .padding(.horizontal, horizontalPadding ?? fontSize * 0.68)
             .frame(minHeight: fontSize * 1.95)
             .modifier(TagLook(look: look, color: brandTint(color)))
+    }
+}
+
+extension FormatTags {
+    init(record: MovieRecord, look: Look = .outline, fontSize: CGFloat = 12, parts: [Part] = [.film, .sound, .hall]) {
+        self.init(
+            film: record.formatTag, hall: parts.contains(.hall) ? record.hallTag : nil, date: record.date,
+            look: look, fontSize: fontSize, parts: parts
+        )
     }
 }
 

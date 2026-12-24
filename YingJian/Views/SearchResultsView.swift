@@ -187,6 +187,7 @@ struct SearchView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
         }
+        .highRefreshWhileScrolling()
     }
 
     @ViewBuilder
@@ -271,6 +272,7 @@ struct SearchView: View {
             .padding(.top, 20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .highRefreshWhileScrolling()
         .scrollDismissesKeyboard(.immediately)
     }
 
@@ -309,6 +311,7 @@ struct SearchResultsView: View {
     }
 
     private var rowSpacing: CGFloat { layout == .wall ? 22 : 18 }
+    private var ticketHeight: CGFloat { wide ? 196 : 180 }
 
     private var columns: Int {
         let measured = switch layout {
@@ -336,9 +339,6 @@ struct SearchResultsView: View {
         }()
         let ids = records.map(\.id)
         let cols = max(columns, 1)
-        let rows = stride(from: 0, to: records.count, by: cols).map { start in
-            Array(records[start..<min(start + cols, records.count)])
-        }
 
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -376,23 +376,37 @@ struct SearchResultsView: View {
                         .padding(.top, cinemas.isEmpty ? 16 : 24)
                         .padding(.bottom, 12)
 
-                    ForEach(Array(rows.enumerated()), id: \.offset) { rowIndex, rowRecords in
-                        HStack(alignment: .top, spacing: spacing) {
-                            ForEach(rowRecords) { record in
-                                resultCell(record, library: library, ids: ids)
-                                    .frame(maxWidth: .infinity, alignment: .topLeading)
-                            }
-                            ForEach(rowRecords.count..<cols, id: \.self) { _ in
-                                Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
-                            }
+                    if layout == .tickets, cols == 1 {
+                        ForEach(records) { record in
+                            resultCell(record, library: library, ids: ids)
+                                .frame(height: ticketHeight)
+                                .padding(.horizontal, 16)
+                                .padding(.top, record.id == ids.first ? 0 : rowSpacing)
                         }
-                        .padding(.horizontal, 16)
-                        .padding(.top, rowIndex == 0 ? 0 : rowSpacing)
+                    } else {
+                        // 只在懒加载排到这一行时取切片，输入关键词时不用复制整份结果。
+                        let rowCount = (records.count + cols - 1) / cols
+                        ForEach(0..<rowCount, id: \.self) { rowIndex in
+                            let start = rowIndex * cols
+                            let rowRecords = records[start..<min(start + cols, records.count)]
+                            HStack(alignment: .top, spacing: spacing) {
+                                ForEach(rowRecords) { record in
+                                    resultCell(record, library: library, ids: ids)
+                                        .frame(maxWidth: .infinity, alignment: .topLeading)
+                                }
+                                ForEach(rowRecords.count..<cols, id: \.self) { _ in
+                                    Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
+                                }
+                            }
+                            .padding(.horizontal, 16)
+                            .padding(.top, rowIndex == 0 ? 0 : rowSpacing)
+                        }
                     }
                 }
             }
             .padding(.bottom, 32)
         }
+        .highRefreshWhileScrolling()
         .onGeometryChange(for: CGFloat.self) { $0.size.width - 32 } action: { contentWidth = $0 }
         .scrollDismissesKeyboard(.interactively)
         .background(Palette.background)
@@ -423,9 +437,8 @@ struct SearchResultsView: View {
             }
             .buttonStyle(.plain)
         case .tickets:
-            let cardHeight: CGFloat = wide ? 196 : 180
             NavigationLink(value: route) {
-                TicketCard(record: record, match: match, ordinal: library.ordinal(of: record.id), height: cardHeight)
+                TicketCard(record: record, match: match, ordinal: library.ordinal(of: record.id), height: ticketHeight)
             }
             .buttonStyle(.plain)
             .zoomSource(source, in: zoom)

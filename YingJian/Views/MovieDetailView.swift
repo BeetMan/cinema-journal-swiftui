@@ -76,6 +76,7 @@ struct MovieDetailPager: View {
                 }
                 .scrollTargetLayout()
             }
+            .highRefreshWhileScrolling()
             .scrollTargetBehavior(.paging)
             .scrollIndicators(.hidden)
             .scrollPosition(id: $current)
@@ -490,6 +491,7 @@ struct MovieDetailView: View {
                     .modifier(topObserver)
                 }
             }
+            .highRefreshWhileScrolling()
         } else {
             ContentUnavailableView("这条记录已删除", systemImage: "film")
         }

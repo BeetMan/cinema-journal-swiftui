@@ -66,7 +66,14 @@ struct HomePosterAnchor: ViewModifier {
 
     func body(content: Content) -> some View {
         if let controller {
+            // 只有海报本身跟随转场显隐，避免每次切换阶段都重新计算整格文字。
+            // 票根的定位范围是整张票，海报由 TicketCard 单独隐藏。
+            let hidden = switch kind {
+            case .poster: controller.hidesHomePoster(at: slot)
+            case .ticket: false
+            }
             content
+                .opacity(hidden ? 0 : 1)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
                     guard frame.width > 0, frame.height > 0 else { return }
                     controller.register(HeroPosterTarget(slot: slot, owner: owner, frame: frame, kind: kind))
@@ -112,8 +119,12 @@ final class TicketTransitionController {
     /// 悬浮顶栏固定内容高度（不含顶部安全区），保证起飞瞬间就能算出 0pt 精准落点
     static let overlayTopBarHeight: CGFloat = 52
 
-    private(set) var session: Session?
-    private(set) var phase: Phase = .entering
+    private(set) var session: Session? {
+        didSet { updateDetailRefresh() }
+    }
+    private(set) var phase: Phase = .entering {
+        didSet { updateDetailRefresh() }
+    }
     private(set) var enterLaunched = false
     private(set) var targetPosterFrame: CGRect = .zero
 
@@ -139,13 +150,18 @@ final class TicketTransitionController {
 
     private var alignmentFallbackTask: Task<Void, Never>?
     private var hasAlignedTarget = false
-    private let vsync = NextVSync()
+    let refreshRate = RefreshRateController()
 
     var isActive: Bool { session != nil }
     var isClosing: Bool { phase == .reversing || phase == .dismissing }
     /// 松手确认返回后，剩余的飞回动画只负责显示，下一次触摸交给首页。
     var blocksHomeInteraction: Bool { isActive && !isClosing }
     var showsEntryOverlay: Bool { phase == .entering || phase == .reversing }
+
+    /// 连续点开或立即返回时，旧页面可能还没挂载，直接按当前会话决定是否提帧。
+    private func updateDetailRefresh() {
+        refreshRate.detailInMotion = isActive && (phase != .presented || drag.progress > 0)
+    }
 
     /// 票根撕开进入阶段隐藏整张票根卡片（由撕票层接管）；退出飞回时保留票纸，仅隐藏封面位
     func hidesWholeTicketCard(for recordID: String) -> Bool {
@@ -249,12 +265,7 @@ final class TicketTransitionController {
 
     private func launchEnterOnNextVSync() {
         guard let id = session?.id, phase == .entering, !enterLaunched else { return }
-        var rate: CAFrameRateRange = .default
-        if #available(iOS 18.0, *), UserDefaults.standard.bool(forKey: Appearance.highRefreshRateKey),
-           let maximum = Self.activeKeyWindow()?.windowScene?.screen.maximumFramesPerSecond, maximum > 60 {
-            rate = HighRefreshRatePreference.range(for: maximum)
-        }
-        vsync.run(frameRate: rate) { [weak self] in
+        refreshRate.scheduleEntry { [weak self] in
             guard let self, self.session?.id == id, self.phase == .entering else { return }
             // 撕票和海报各自使用视图上的动画曲线，等最后一个动画落定再交给真实海报。
             withAnimation(nil, completionCriteria: .removed) {
@@ -270,7 +281,7 @@ final class TicketTransitionController {
     func finishEntering() {
         guard isActive, phase == .entering else { return }
         alignmentFallbackTask?.cancel()
-        vsync.cancel()
+        refreshRate.cancelEntry()
         var tx = Transaction(animation: nil)
         tx.disablesAnimations = true
         withTransaction(tx) {
@@ -280,13 +291,12 @@ final class TicketTransitionController {
     }
 
     func setDrag(_ next: DismissDrag, for recordID: String) {
-        // 只在起手和回弹时切换首页封面，首页不跟着拖动进度重绘。
-        if drag.progress == 0, next.progress > 0 {
-            dragSlot = landing(for: recordID)?.target.slot
-        } else if next.progress == 0 {
-            dragSlot = nil
-        }
+        let wasMoving = drag.progress > 0
         drag = next
+        // 只在起手和回弹时切换首页封面和高刷请求。
+        guard wasMoving != (next.progress > 0) else { return }
+        dragSlot = next.progress > 0 ? landing(for: recordID)?.target.slot : nil
+        updateDetailRefresh()
     }
 
     /// 翻页后只回到当前影片的可见格位。封面已滚出屏幕时，整页直接退场。
@@ -332,7 +342,7 @@ final class TicketTransitionController {
 
     private func resetMotion() {
         alignmentFallbackTask?.cancel()
-        vsync.cancel()
+        refreshRate.cancelEntry()
         detailPosterFrames.removeAll()
         phase = .entering
         enterLaunched = false
@@ -649,7 +659,7 @@ private struct TicketDetailPresenter: View {
         if shouldDismiss {
             triggerDismiss()
         } else {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+            controller.refreshRate.animate(.spring(response: 0.34, dampingFraction: 0.88)) {
                 controller.setDrag(DismissDrag(), for: currentRecordID)
             }
         }
@@ -952,39 +962,6 @@ private struct StaticPosterView: View {
         } else {
             TypographicPoster(title: title)
         }
-    }
-}
-
-/// 等待当前帧提交给 CoreAnimation 后的下一个垂直同步信号，
-/// 确保首帧起始状态真正上屏后再开启动画，避免起止状态被 SwiftUI 合并跳变。
-@MainActor
-private final class NextVSync {
-    private var link: CADisplayLink?
-    private var handler: (() -> Void)?
-    private var ticks = 0
-
-    func run(frameRate: CAFrameRateRange, _ action: @escaping () -> Void) {
-        cancel()
-        handler = action
-        ticks = 0
-        let link = CADisplayLink(target: self, selector: #selector(step))
-        link.preferredFrameRateRange = frameRate
-        link.add(to: .main, forMode: .common)
-        self.link = link
-    }
-
-    @objc private func step() {
-        ticks += 1
-        guard ticks >= 2 else { return }
-        let action = handler
-        cancel()
-        action?()
-    }
-
-    func cancel() {
-        link?.invalidate()
-        link = nil
-        handler = nil
     }
 }
 

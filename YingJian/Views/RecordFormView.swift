@@ -232,6 +232,7 @@ struct RecordFormView: View {
                         .listRowBackground(Palette.surface)
                     }
                 }
+                .highRefreshWhileScrolling()
                 .scrollDismissesKeyboard(.interactively)
                 .scrollContentBackground(.hidden)
                 // 宽的时候原图在表单右边一栏，对照着核对
@@ -863,6 +864,7 @@ private struct ChipRow: View {
                 }
             }
         }
+        .highRefreshWhileScrolling()
     }
 }
 

@@ -55,10 +55,15 @@ struct TicketCard: View {
             stubPanel
         }
         .frame(height: height)
-        .background(Palette.surface)
+        // 整张票只裁切一次，避免给每个文字、徽标图层分别加异形遮罩。
+        .compositingGroup()
         .clipShape(shape)
+        .background {
+            // 阴影只跟随纸张轮廓，海报加载和转场隐藏都不改变投影。
+            shape.fill(Palette.surface)
+                .shadow(color: .black.opacity(0.12), radius: 14, y: 7)
+        }
         .overlay(shape.stroke(Palette.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.12), radius: 14, y: 7)
         .contentShape(shape)
         .accessibilityElement(children: .combine)
     }
@@ -131,7 +136,7 @@ struct TicketCard: View {
                     .foregroundStyle(Palette.ink)
                     .lineLimit(1)
             }
-            let place = [record.region, record.hall, record.seat].filter { !$0.isEmpty }.joined(separator: " · ")
+            let place = record.placeLine
             if !place.isEmpty {
                 Text(place)
                     .font(.system(size: 12))
@@ -139,17 +144,7 @@ struct TicketCard: View {
                     .lineLimit(1)
                     .padding(.top, 3)
             }
-            // 放不下时先省声音格式、特效厅的型号，再只留第一个标签（同品牌厅如杜比影院、IMAX、CINITY 会合并为影厅 Logo + 2D/3D）。
-            // 最后截断，不把卡片撑宽
-            ViewThatFits(in: .horizontal) {
-                tagRow()
-                tagRow(parts: [.film, .hall])
-                tagRow(parts: [.film, .hall], brief: true)
-                tagRow(single: true)
-                tagRow(single: true, brief: true)
-                tagRow(single: true, brief: true, compressible: true)
-            }
-            .padding(.top, 10)
+            tagsAndPrice.padding(.top, 10)
         }
     }
 
@@ -160,20 +155,36 @@ struct TicketCard: View {
             .fixedSize()
     }
 
-    private func tagRow(
-        parts: [FormatTags.Part] = [.film, .sound, .hall],
-        single: Bool = false, brief: Bool = false, compressible: Bool = false
-    ) -> some View {
-        HStack(spacing: 6) {
-            FormatTags(record: record, look: .tinted, fontSize: 11, parts: parts,
-                       single: single, brief: brief, compressible: compressible, compactIMAX: true)
-            Spacer(minLength: 4)
-            if record.price != nil {
-                Text(verbatim: formatPrice(record.price, currency: record.currency))
-                    .font(Typeface.mono(12, weight: .medium))
-                    .foregroundStyle(Palette.ink)
-                    .fixedSize()
+    private var tagsAndPrice: some View {
+        // 所有候选宽度和旁白共用同一份制式、影厅解析结果。
+        let film = record.formatTag
+        let hall = record.hallTag
+        let price = record.price.map { formatPrice($0, currency: record.currency) }
+        func row(
+            parts: [FormatTags.Part] = [.film, .sound, .hall],
+            single: Bool = false, brief: Bool = false, compressible: Bool = false
+        ) -> some View {
+            HStack(spacing: 6) {
+                FormatTags(film: film, hall: hall, date: record.date, look: .tinted, fontSize: 11,
+                           parts: parts, single: single, brief: brief, compressible: compressible, compactIMAX: true)
+                Spacer(minLength: 4)
+                if let price {
+                    Text(verbatim: price)
+                        .font(Typeface.mono(12, weight: .medium))
+                        .foregroundStyle(Palette.ink)
+                        .fixedSize()
+                }
             }
+        }
+
+        // 放不下时先省声音和影厅型号，再只留第一个标签，最后才截断。
+        return ViewThatFits(in: .horizontal) {
+            row()
+            row(parts: [.film, .hall])
+            row(parts: [.film, .hall], brief: true)
+            row(single: true)
+            row(single: true, brief: true)
+            row(single: true, brief: true, compressible: true)
         }
     }
 

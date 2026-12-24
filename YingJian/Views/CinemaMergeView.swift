@@ -47,6 +47,7 @@ struct CinemaMergeView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
+        .highRefreshWhileScrolling()
         .background(Palette.background)
         .navigationTitle("影院合并与纠错")
         .navigationBarTitleDisplayMode(.inline)

@@ -9,7 +9,7 @@ struct SettingsView: View {
     @Environment(MovieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
-    @Environment(RefreshRateStatus.self) private var refreshRate
+    @Environment(RefreshRateController.self) private var refreshRate
     @AppStorage(VisionSettings.modeKey) private var visionModeRaw = ""
     @AppStorage(VisionSettings.providerKey) private var visionProviderID = VisionProvider.deepseek.id
 
@@ -66,7 +66,7 @@ struct SettingsView: View {
                     Text("外观")
                 } footer: {
                     if #available(iOS 18.0, *), refreshRate.maximum > 60 {
-                        Text("开启后，App 在前台持续请求最高刷新率（\(refreshRate.maximum) Hz），会增加耗电。低电量模式和“限制帧速率”会影响实际频率。")
+                        Text("滑动和影片转场时优先请求 \(refreshRate.maximum) Hz，可能增加耗电。静止后恢复系统调节。回调频率仅供参考，低电量模式和“限制帧速率”会影响实际帧率。")
                     }
                 }
                 .listRowBackground(Palette.surface)
@@ -76,6 +76,7 @@ struct SettingsView: View {
                 }
                 .listRowBackground(Palette.surface)
             }
+            .highRefreshWhileScrolling()
             .scrollContentBackground(.hidden)
             .background(Palette.background)
             .navigationTitle("设置")
@@ -493,29 +494,25 @@ struct SettingsView: View {
     }
 
     private var version: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+        let info = Bundle.main.infoDictionary
+        let version = info?["CFBundleShortVersionString"] as? String ?? "—"
+        guard let build = info?["CFBundleVersion"] as? String else { return version }
+        return "\(version) (\(build))"
     }
 }
 
 private struct HighRefreshRateSetting: View {
-    @Environment(RefreshRateStatus.self) private var status
-    @Environment(\.scenePhase) private var scenePhase
+    @Environment(RefreshRateController.self) private var status
     @AppStorage(Appearance.highRefreshRateKey) private var enabled = false
 
     var body: some View {
         if status.maximum > 60 {
             Toggle("优先高刷新率", isOn: $enabled)
-            if enabled && scenePhase == .active {
-                LabeledContent("当前界面更新频率") {
-                    Text(status.updatesPerSecond.map { "约 \($0) Hz" } ?? "测量中…")
+            if enabled {
+                LabeledContent("最近一次回调频率") {
+                    Text(status.lastCallbackRate.map { "约 \($0) Hz" } ?? "等待滑动")
                         .monospacedDigit()
-                        .contentTransition(.identity)
                 }
-                .onAppear {
-                    status.updatesPerSecond = nil
-                    status.measuring = true
-                }
-                .onDisappear { status.measuring = false }
             }
         } else if status.maximum > 0 {
             LabeledContent("当前屏幕最高刷新率", value: "\(status.maximum) Hz")

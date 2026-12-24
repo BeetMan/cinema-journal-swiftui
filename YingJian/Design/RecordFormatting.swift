@@ -86,23 +86,29 @@ enum RecordDate {
 extension MovieRecord {
     var category: String { formatCategory(format: format, special: special) }
 
-    /// 制式品牌色；浅色模式下压暗，米白底上才看得清
-    var brandColor: Color { brandTint(formatBrandColor(category)) }
+    /// 海报墙的简称和色点共用一次制式归类。
+    var posterFormat: (name: String, color: Color)? {
+        let category = self.category
+        let name = shortFormat(for: category)
+        guard !name.isEmpty else { return nil }
+        let color = formatBrandColor(name.hasPrefix("杜比") ? "杜比视界" : category)
+        return (name, brandTint(color))
+    }
 
     /// 海报墙上的短制式名：杜比系列写具体名称，普通拷贝不冒用杜比影院标
-    var shortFormat: String {
-        let film = filmFormat(format)
-        let hall = specialHall(special)
-        let isDolbySeries: (FormatBrand?) -> Bool = {
-            $0 == .dolbyCinema || $0 == .dolbyVisionAtmos || $0 == .dolbyVision
-        }
+    private func shortFormat(for category: String) -> String {
         switch category {
         case "CINITY":
-            let hasLED = [film.extra, hall?.variant].compactMap { $0 }.contains {
+            let hasLED = [formatTag.extra, hallTag?.variant].compactMap { $0 }.contains {
                 $0.range(of: "LED", options: .caseInsensitive) != nil
             }
             return hasLED ? "CINITY LED" : "CINITY"
         case "杜比视界":
+            let film = formatTag
+            let hall = hallTag
+            let isDolbySeries: (FormatBrand?) -> Bool = {
+                $0 == .dolbyCinema || $0 == .dolbyVisionAtmos || $0 == .dolbyVision
+            }
             if isDolbySeries(film.brand), let hb = hall?.brand, isDolbySeries(hb) {
                 return Self.dolbyShortName(hb)
             }
@@ -119,16 +125,12 @@ extension MovieRecord {
             return "LUXE"
         case "Onyx LED":
             return "Onyx"
-        case "普通 2D", "普通 3D":
-            if hall?.brand == .dolbyAtmos || film.sound.contains(.dolbyAtmos) {
+        case "普通 2D", "普通 3D", "其他":
+            if hallTag?.brand == .dolbyAtmos || formatTag.sound.contains(.dolbyAtmos) {
                 return "杜比全景声"
             }
+            if category == "其他" { return "" }
             return category == "普通 3D" ? "3D" : "2D"
-        case "其他":
-            if hall?.brand == .dolbyAtmos || film.sound.contains(.dolbyAtmos) {
-                return "杜比全景声"
-            }
-            return ""
         default:
             return category
         }

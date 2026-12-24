@@ -57,7 +57,6 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
     @AppStorage(Appearance.highRefreshRateKey) private var preferHighRefreshRate = false
-    @State private var refreshRate = RefreshRateStatus()
     @AppStorage(HomeLayout.storageKey) private var layout = HomeLayout.wall
     @State private var path = NavigationPath()
     @State private var sheet: HomeSheet?
@@ -97,6 +96,7 @@ struct ContentView: View {
                             play: { screening = $0 },
                             pushDetail: pushDetail
                         )
+                        .environment(\.heroAutoplayPaused, scenePhase != .active || !path.isEmpty || sheet != nil || screening != nil)
                     }
                 }
                 .background(Palette.background)
@@ -204,7 +204,7 @@ struct ContentView: View {
         .background(Palette.background.ignoresSafeArea())
         .background {
             if #available(iOS 18.0, *) {
-                HighRefreshRatePreference(status: refreshRate, enabled: preferHighRefreshRate && scenePhase == .active)
+                HighRefreshRatePreference(controller: ticketTransition.refreshRate, enabled: preferHighRefreshRate && scenePhase == .active)
                     .allowsHitTesting(false)
             }
         }
@@ -232,12 +232,12 @@ struct ContentView: View {
                 }
             }
             .environment(store)
-            .environment(refreshRate)
         }
         .fullScreenCover(item: $screening) { screening in
             ScreeningView(screening: screening)
                 .environment(store)
         }
+        .environment(ticketTransition.refreshRate)
         .onOpenURL { url in
             if url.scheme == "yingjian" {
                 drainSharedTickets()

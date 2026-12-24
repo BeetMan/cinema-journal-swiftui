@@ -18,6 +18,7 @@ struct ScreeningView: View {
     let screening: Screening
 
     @Environment(MovieStore.self) private var store
+    @Environment(RefreshRateController.self) private var refreshRate
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -97,6 +98,7 @@ struct ScreeningView: View {
             stage
             controls
         }
+        .modifier(MotionRefresh(active: isDragging || scrubPosition != nil))
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeAreaInsets = $0 }
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
@@ -323,7 +325,7 @@ struct ScreeningView: View {
                 if !isDragging {
                     isDragging = true
                     if isFlipped {
-                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                        refreshRate.animate(.spring(response: 0.35, dampingFraction: 0.85)) {
                             isFlipped = false
                         }
                     }
@@ -354,7 +356,7 @@ struct ScreeningView: View {
                 let chosenStep = clampedStep != 0 ? clampedStep : fallbackStep
                 let target = min(max(index + chosenStep, 0), max(order.count - 1, 0))
 
-                withAnimation(.spring(response: 0.44, dampingFraction: 0.84)) {
+                refreshRate.animate(.spring(response: 0.44, dampingFraction: 0.84)) {
                     index = target
                     dragDelta = 0
                     isDragging = false
@@ -400,7 +402,7 @@ struct ScreeningView: View {
                         isScrubbing: scrubPosition != nil,
                         onScrub: { newPos in
                             if isFlipped {
-                                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                refreshRate.animate(.spring(response: 0.3, dampingFraction: 0.85)) {
                                     isFlipped = false
                                 }
                             }
@@ -409,7 +411,7 @@ struct ScreeningView: View {
                         },
                         onEnd: { finalPos in
                             let target = min(max(Int(finalPos.rounded()), 0), order.count - 1)
-                            withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) {
+                            refreshRate.animate(.spring(response: 0.36, dampingFraction: 0.86)) {
                                 index = target
                                 scrubPosition = nil
                             }
@@ -473,7 +475,7 @@ struct ScreeningView: View {
     private func step(_ delta: Int) {
         guard !order.isEmpty else { return }
         let next = (index + delta + order.count) % order.count
-        withAnimation(.spring(response: reduceMotion ? 0.25 : 0.56, dampingFraction: 0.86)) {
+        refreshRate.animate(.spring(response: reduceMotion ? 0.25 : 0.56, dampingFraction: 0.86)) {
             isFlipped = false
             index = next
         }
@@ -481,14 +483,14 @@ struct ScreeningView: View {
 
     private func jump(to target: Int) {
         guard order.indices.contains(target) else { return }
-        withAnimation(.spring(response: reduceMotion ? 0.25 : 0.48, dampingFraction: 0.85)) {
+        refreshRate.animate(.spring(response: reduceMotion ? 0.25 : 0.48, dampingFraction: 0.85)) {
             isFlipped = false
             index = target
         }
     }
 
     private func toggleFlip() {
-        withAnimation(.spring(response: reduceMotion ? 0.2 : 0.52, dampingFraction: 0.82)) {
+        refreshRate.animate(.spring(response: reduceMotion ? 0.2 : 0.52, dampingFraction: 0.82)) {
             isFlipped.toggle()
         }
     }
@@ -496,7 +498,7 @@ struct ScreeningView: View {
     private func togglePlaying() {
         playing.toggle()
         if playing && isFlipped {
-            withAnimation(.spring(response: 0.42, dampingFraction: 0.85)) {
+            refreshRate.animate(.spring(response: 0.42, dampingFraction: 0.85)) {
                 isFlipped = false
             }
         }
@@ -506,7 +508,7 @@ struct ScreeningView: View {
     private func toggleShuffle() {
         guard let record = current else { return }
         shuffled.toggle()
-        withAnimation(.spring(response: 0.46, dampingFraction: 0.85)) {
+        refreshRate.animate(.spring(response: 0.46, dampingFraction: 0.85)) {
             isFlipped = false
             if shuffled {
                 order = [record] + screening.records.filter { $0.id != record.id }.shuffled()
@@ -765,6 +767,7 @@ private struct CoverFlowTicketBack: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .highRefreshWhileScrolling()
 
             Spacer(minLength: 8)
 

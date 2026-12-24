@@ -122,6 +122,7 @@ struct SharePreviewSheet: View {
                     .frame(maxWidth: 640)
                     .frame(maxWidth: .infinity)
                 }
+                .highRefreshWhileScrolling()
             }
             .background(Palette.background)
             .navigationTitle(sheetTitle)

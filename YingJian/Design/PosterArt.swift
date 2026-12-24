@@ -67,8 +67,9 @@ struct PosterArt: View {
 
     private var image: UIImage? {
         guard let url else { return nil }
-        if let loaded, loaded.url == url { return loaded.image }
+        // 缓存命中时不读取 loaded，出现和离屏时持有、释放同一张图不会触发重绘。
         if let hit = PosterLoader.shared.cached(url) { return hit }
+        if let loaded, loaded.url == url { return loaded.image }
         // 大图还没到时先用海报墙上缓存的小图，缩放转场不会闪空白
         guard size != "w342", let path, let small = PosterLoader.url(path, size: "w342") else { return nil }
         return PosterLoader.shared.cached(small)

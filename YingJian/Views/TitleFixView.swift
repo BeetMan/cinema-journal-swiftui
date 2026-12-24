@@ -63,6 +63,7 @@ struct TitleFixView: View {
             .frame(maxWidth: 760)
             .frame(maxWidth: .infinity)
         }
+        .highRefreshWhileScrolling()
         .scrollDismissesKeyboard(.interactively)
         .background(Palette.background)
         .navigationTitle("片名纠错")
@@ -335,6 +336,7 @@ struct TitleRenameSheet: View {
                     .listRowBackground(Palette.surface)
                 }
             }
+            .highRefreshWhileScrolling()
             .scrollContentBackground(.hidden)
             .background(Palette.background)
             .navigationTitle("改片名")

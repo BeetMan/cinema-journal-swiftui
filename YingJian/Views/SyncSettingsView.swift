@@ -94,6 +94,7 @@ struct SyncSettingsView: View {
             }
             .listRowBackground(Palette.surface)
         }
+        .highRefreshWhileScrolling()
         .scrollContentBackground(.hidden)
         .background(Palette.background)
         .navigationTitle("WebDAV 同步")

@@ -18,7 +18,6 @@ struct HomeView: View {
     @State private var heroSeed: UInt64 = UInt64.random(in: 1...UInt64.max)
     /// 内容区宽度，决定一行排几个
     @State private var contentWidth: CGFloat = 0
-    /// 导航栏挡住的高度：跨过这条线的那一行算顶部
 
     /// iPad、Duo 展开时为宽屏
     private var wide: Bool { sizeClass == .regular }
@@ -42,6 +41,7 @@ struct HomeView: View {
     }
 
     private var rowSpacing: CGFloat { layout == .wall ? 22 : 18 }
+    private var ticketHeight: CGFloat { wide ? 196 : 180 }
 
     var body: some View {
         let library = store.library
@@ -62,6 +62,9 @@ struct HomeView: View {
                     ) { record, source in
                         openPoster(record, at: .banner(record.id), source: source)
                     }
+                    .transformEnvironment(\.heroAutoplayPaused) { paused in
+                        if editing != nil || pendingDelete != nil { paused = true }
+                    }
                     .reportsTopRow(HomeFeed.heroID, to: tracker)
                     .id(HomeFeed.heroID)
 
@@ -77,6 +80,7 @@ struct HomeView: View {
                 }
                 .padding(.bottom, 104)
             }
+            .highRefreshWhileScrolling()
             // 时间轴代替系统滚动条
             .scrollIndicators(.hidden)
             .onGeometryChange(for: CGFloat.self) { $0.size.width - 32 } action: { contentWidth = $0 }
@@ -120,6 +124,19 @@ struct HomeView: View {
             .padding(.top, 36)
             .padding(.bottom, 16)
         case .records(let records, let section, let first):
+            recordRow(records, in: section, library: library)
+                .padding(.horizontal, 16)
+                .padding(.top, first ? 0 : rowSpacing)
+        }
+    }
+
+    @ViewBuilder
+    private func recordRow(_ records: [MovieRecord], in section: YearSection, library: Library) -> some View {
+        if layout == .tickets, columns == 1, let record = records.first {
+            // 单列票根本身就是一行，直接给懒加载列表行高，省去网格的测量和补位。
+            card(record, in: section, library: library)
+                .frame(height: ticketHeight)
+        } else {
             HStack(alignment: .top, spacing: spacing) {
                 ForEach(records) { record in
                     cell(record, in: section, library: library)
@@ -130,8 +147,6 @@ struct HomeView: View {
                     Color.clear.frame(maxWidth: .infinity, maxHeight: 0)
                 }
             }
-            .padding(.horizontal, 16)
-            .padding(.top, first ? 0 : rowSpacing)
         }
     }
 
@@ -178,7 +193,7 @@ struct HomeView: View {
             openPoster(record, at: slot, source: source, ordinal: ordinal)
         } label: {
             TicketCard(
-                record: record, match: match, ordinal: ordinal, height: wide ? 196 : 180,
+                record: record, match: match, ordinal: ordinal, height: ticketHeight,
                 posterHidden: ticketTransition?.hidesHomePoster(at: slot) ?? false
             )
         }
@@ -404,7 +419,6 @@ struct PosterTile: View {
                     }
                 }
                 .shadow(color: .black.opacity(0.16), radius: 10, y: 5)
-                .opacity(homeTransition?.hidesHomePoster(at: .list(record.id)) == true ? 0 : 1)
                 .modifier(HomePosterAnchor(controller: homeTransition, slot: .list(record.id), kind: .poster(radius: 9)))
                 .zoomSource(sourceID, in: zoom)
 
@@ -418,12 +432,12 @@ struct PosterTile: View {
                         .font(Typeface.mono(11))
                         .fixedSize()
                         .layoutPriority(1)
-                    if !record.shortFormat.isEmpty {
+                    if let format = record.posterFormat {
                         Circle()
-                            .fill(record.shortFormat.hasPrefix("杜比") ? brandTint(formatBrandColor("杜比视界")) : record.brandColor)
+                            .fill(format.color)
                             .frame(width: 5, height: 5)
                             .fixedSize()
-                        MarqueeText(text: record.shortFormat, font: .system(size: 11))
+                        MarqueeText(text: format.name, font: .system(size: 11))
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -436,74 +450,87 @@ struct PosterTile: View {
     }
 }
 
-/// 文本放不下时才启用的轻量横向循环滚动标签；放得下时保持静止，尊重减弱动态效果
+/// 直接用标签本身的排版宽度判断是否放得下，只有溢出时才启动跑马灯。
 private struct MarqueeText: View {
     let text: String
     let font: Font
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var containerWidth: CGFloat = 0
-    @State private var textWidth: CGFloat = 0
-    @State private var startTime = Date()
+    @State private var overflowWidth: CGFloat?
+
+    private enum Space { case label }
+
+    var body: some View {
+        let label = Text(verbatim: text).font(font).lineLimit(1)
+        if reduceMotion {
+            label
+        } else {
+            label
+                .fixedSize()
+                .onGeometryChange(for: CGFloat?.self) { proxy in
+                    guard let box = proxy.bounds(of: .named(Space.label)),
+                          proxy.size.width > box.width + 0.5 else { return nil }
+                    return proxy.size.width
+                } action: { overflowWidth = $0 }
+                .opacity(overflowWidth == nil ? 1 : 0)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                .coordinateSpace(name: Space.label)
+                .overlay(alignment: .leading) {
+                    if let overflowWidth {
+                        ScrollingLabel(text: text, font: font, textWidth: overflowWidth)
+                    }
+                }
+                .clipped()
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(text)
+        }
+    }
+}
+
+private struct ScrollingLabel: View {
+    let text: String
+    let font: Font
+    let textWidth: CGFloat
+    @State private var moving = false
 
     private let gap: CGFloat = 20
     private let speed: CGFloat = 22
     private let pause: TimeInterval = 1.4
 
-    private var overflows: Bool {
-        containerWidth > 0 && textWidth > containerWidth + 0.5
-    }
-
     var body: some View {
-        // 用单行占位决定宽度与高度，测量文字与滚动层都挂在 overlay 里，绝不撑宽 PosterTile
-        Text(verbatim: overflows && !reduceMotion ? " " : text)
+        let distance = textWidth + gap
+        let duration = Double(distance / speed)
+        Text(verbatim: " ")
             .font(font)
-            .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityLabel(text)
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { containerWidth = $0 }
             .overlay(alignment: .leading) {
-                Text(verbatim: text)
-                    .font(font)
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    .hidden()
-                    .accessibilityHidden(true)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { textWidth = $0 }
+                let label = Text(verbatim: text).font(font).lineLimit(1).fixedSize()
+                HStack(spacing: gap) {
+                    label
+                    label
+                }
+                .fixedSize()
+                .offset(x: moving ? -distance : 0)
+                .animation(moving ? .linear(duration: duration) : nil, value: moving)
             }
-            .overlay(alignment: .leading) {
-                if overflows && !reduceMotion {
-                    let cycle = textWidth + gap
-                    let scrollDuration = Double(cycle / speed)
-                    let totalPeriod = pause + scrollDuration
-                    TimelineView(.animation(minimumInterval: 1.0 / 60.0)) { context in
-                        let elapsed = max(0, context.date.timeIntervalSince(startTime))
-                        let t = elapsed.truncatingRemainder(dividingBy: totalPeriod)
-                        let offset: CGFloat = t < pause ? 0 : -CGFloat((t - pause) * Double(speed))
-                        HStack(spacing: gap) {
-                            Text(verbatim: text).font(font).lineLimit(1).fixedSize()
-                            Text(verbatim: text).font(font).lineLimit(1).fixedSize()
-                        }
-                        .offset(x: offset)
-                        .frame(width: containerWidth, alignment: .leading)
-                        .mask {
-                            HStack(spacing: 0) {
-                                LinearGradient(
-                                    colors: [t < pause ? .black : .clear, .black],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                                .frame(width: 4)
-                                Color.black
-                                LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                                    .frame(width: 8)
-                            }
-                        }
-                    }
-                    .onAppear { startTime = Date() }
-                    .accessibilityHidden(true)
+            .mask {
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [moving ? .clear : .black, .black], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 4)
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 8)
                 }
             }
-            .clipped()
+            .task(id: textWidth) {
+                // 两份文字首尾相接，系统插值位移，离屏时随视图取消。
+                while !Task.isCancelled {
+                    moving = false
+                    try? await Task.sleep(for: .seconds(pause))
+                    guard !Task.isCancelled else { return }
+                    moving = true
+                    try? await Task.sleep(for: .seconds(duration))
+                }
+            }
     }
 }

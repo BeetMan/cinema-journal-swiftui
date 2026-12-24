@@ -1,6 +1,10 @@
 import SwiftUI
 import MovieTrackerCore
 
+extension EnvironmentValues {
+    @Entry var heroAutoplayPaused = false
+}
+
 /// 首页顶部的轮播大卡：待看场次、历史上的今天、观影随笔与跨年份随机回顾，自动翻页并支持一键换一批
 struct HeroCarousel: View {
     let items: [HeroSlideItem]
@@ -14,8 +18,10 @@ struct HeroCarousel: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isScrollEnabled) private var scrollEnabled
+    @Environment(\.heroAutoplayPaused) private var autoplayPaused
     @Environment(TicketTransitionController.self) private var transition
     @State private var current: String?
+    @State private var visible = false
     @State private var interacting = false
     @State private var progress: CGFloat = 0
     @State private var refreshSpin: Double = 0
@@ -33,9 +39,18 @@ struct HeroCarousel: View {
     }
 
     var body: some View {
+        if #available(iOS 18.0, *) {
+            carousel(visible: visible)
+                .onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        } else {
+            carousel(visible: true)
+        }
+    }
+
+    private func carousel(visible: Bool) -> some View {
         // 返回时手势已经放行，自动换页要等海报落位再重新计时。
-        let paused = transition.isActive || interacting || !scrollEnabled || reduceMotion
-        ScrollViewReader { proxy in
+        let paused = !visible || autoplayPaused || transition.isActive || interacting || !scrollEnabled || reduceMotion
+        return ScrollViewReader { proxy in
             pages
                 // 转屏、折叠后页宽变了，滚动位置会错开一截，重新对齐到当前页
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { _ in
@@ -111,6 +126,7 @@ struct HeroCarousel: View {
             }
             .scrollTargetLayout()
         }
+        .highRefreshWhileScrolling()
         .scrollTargetBehavior(.paging)
         .scrollIndicators(.hidden)
         .scrollPosition(id: $current)
@@ -272,7 +288,6 @@ private struct HeroSlide: View {
             .clipShape(shape)
             .overlay(shape.strokeBorder(.white.opacity(0.12), lineWidth: 1))
             .shadow(color: .black.opacity(compact ? 0.45 : 0.5), radius: compact ? 12 : 20, y: compact ? 6 : 10)
-            .opacity(transition.hidesHomePoster(at: slot) ? 0 : 1)
             .modifier(HomePosterAnchor(controller: transition, slot: slot, kind: .poster(radius: radius)))
     }
 

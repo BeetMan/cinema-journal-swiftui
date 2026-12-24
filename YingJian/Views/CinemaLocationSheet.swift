@@ -93,6 +93,7 @@ struct CinemaLocationSheet: View {
                     }
                 }
             }
+            .highRefreshWhileScrolling()
             .scrollDismissesKeyboard(.interactively)
             .navigationTitle("影院位置")
             .navigationBarTitleDisplayMode(.inline)
