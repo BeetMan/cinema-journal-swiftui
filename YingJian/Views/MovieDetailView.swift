@@ -44,9 +44,8 @@ struct MovieDetailPager: View {
     }
 
     private var isOverlay: Bool { overlayController != nil }
-    /// iPhone Duo 侧边状态栏形态：右侧留出较宽安全区、顶部无刘海安全区
     private var hasTrailingRail: Bool {
-        overlaySafeInsets.trailing >= 44 && overlaySafeInsets.top < 36
+        overlaySafeInsets.hasTrailingStatusRail
     }
 
     var body: some View {
@@ -273,7 +272,7 @@ struct MovieDetailPager: View {
             .padding(.leading, overlaySafeInsets.leading)
             .padding(.trailing, overlaySafeInsets.trailing)
             .frame(height: 44)
-            .padding(.top, overlaySafeInsets.top)
+            .padding(.top, max(8, overlaySafeInsets.top))
         }
     }
 
@@ -340,7 +339,12 @@ private struct DetailBarFade: ViewModifier {
     let controller: TicketTransitionController
 
     func body(content: Content) -> some View {
-        content.opacity(controller.isClosing ? 0 : max(0, 1 - controller.drag.progress * 2.4))
+        let visible = controller.enterLaunched && !controller.isClosing
+        let opacity = visible ? max(0, 1 - controller.drag.progress * 2.4) : 0
+        content
+            .visualEffect { bar, _ in bar.opacity(opacity) }
+            .animation(.easeOut(duration: 0.16).delay(0.20), value: controller.enterLaunched)
+            .animation(.easeOut(duration: 0.08), value: controller.isClosing)
     }
 }
 
@@ -544,9 +548,9 @@ private struct DetailPosterPosition: ViewModifier {
     func body(content: Content) -> some View {
         if let controller {
             content
-                .opacity(controller.hidesPoster(for: recordID) ? 0 : 1)
+                .opacity(controller.hidesDetailPoster(for: recordID) ? 0 : 1)
                 .onGeometryChange(for: CGRect?.self) { [isCurrentPage] geo in
-                    isCurrentPage ? geo.frame(in: .global) : nil
+                    isCurrentPage ? geo.frame(in: .named(TicketTransitionController.Space.page)) : nil
                 } action: { frame in
                     if let frame { controller.reportDetailPosterFrame(frame, for: recordID) }
                 }
@@ -567,8 +571,8 @@ private struct DetailInfoMotion: ViewModifier {
         content
             .opacity(entering || closing ? 0 : 1 - progress)
             .offset(y: entering ? 16 : 0)
-            .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.36).delay(0.07), value: entering)
-            .animation(.easeOut(duration: 0.15), value: closing)
+            .animation(.easeOut(duration: 0.24).delay(0.15), value: entering)
+            .animation(.easeOut(duration: 0.12), value: closing)
     }
 }
 

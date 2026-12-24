@@ -1,6 +1,13 @@
 import SwiftUI
 import UIKit
 
+extension EdgeInsets {
+    /// Duo 的状态栏只占右侧。普通 iPhone 横屏时两边都要避开屏幕开孔。
+    var hasTrailingStatusRail: Bool {
+        trailing >= 44 && leading < 44 && top < 36
+    }
+}
+
 extension UIColor {
     convenience init(hex: UInt32, alpha: CGFloat = 1) {
         self.init(

@@ -5,21 +5,80 @@ import MovieTrackerCore
 
 /// 详情页的进入转场方式
 enum DetailTransitionStyle: Hashable {
-    /// 系统原生缩放转场（主卡、搜索、影院页）
+    /// 系统原生缩放转场（搜索、影院页等）
     case zoom
-    /// 同视图树一镜到底转场（票根撕开 / 海报墙直飞）
+    /// 首页转场（票根、海报墙、轮播）
     case heroOverlay
 }
 
-/// 首页来源卡片的类型（用于决定进入是否撕票，以及进入/退出时的圆角形态）
-struct HeroPosterTarget {
-    let posterFrame: CGRect
-    let cornerRadii: RectangleCornerRadii
+/// 同一条记录可能同时出现在轮播和下方列表中。
+enum HomePosterSlot: Hashable {
+    case list(String)
+    case banner(String)
 }
 
-/// 首页详情页统一一镜到底转场控制器：
-/// 同时支持「票根沿虚线撕开 + 封面图飞入」与「海报墙封面图一镜到底飞入」，
-/// 并提供与 ScrollView 零冲突的 1:1 下滑退出、左边缘右滑返回及封面图飞回原位动画。
+struct HeroPosterTarget {
+    enum Kind {
+        case poster(radius: CGFloat)
+        case ticket
+    }
+
+    let slot: HomePosterSlot
+    let owner: Namespace.ID
+    let frame: CGRect
+    let kind: Kind
+
+    var isTicket: Bool {
+        if case .ticket = kind { return true }
+        return false
+    }
+
+    /// 背景和海报共用一条曲线，撕票时一起等票纸分开。
+    var flightCurve: Animation {
+        isTicket
+            ? .spring(response: 0.44, dampingFraction: 0.90).delay(0.04)
+            : .spring(response: 0.42, dampingFraction: 0.90)
+    }
+
+    var posterFrame: CGRect {
+        guard isTicket else { return frame }
+        return CGRect(origin: frame.origin, size: CGSize(
+            width: TicketCard.posterWidth(for: frame.height), height: frame.height
+        ))
+    }
+
+    var cornerRadii: RectangleCornerRadii {
+        switch kind {
+        case .poster(let radius):
+            .init(topLeading: radius, bottomLeading: radius, bottomTrailing: radius, topTrailing: radius)
+        case .ticket:
+            .init(topLeading: 16, bottomLeading: 16, bottomTrailing: 0, topTrailing: 0)
+        }
+    }
+}
+
+/// 换列时同一部影片会短暂出现在新旧两行里，位置只由登记它的视图撤销。
+struct HomePosterAnchor: ViewModifier {
+    let controller: TicketTransitionController?
+    let slot: HomePosterSlot
+    let kind: HeroPosterTarget.Kind
+    @Namespace private var owner
+
+    func body(content: Content) -> some View {
+        if let controller {
+            content
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                    guard frame.width > 0, frame.height > 0 else { return }
+                    controller.register(HeroPosterTarget(slot: slot, owner: owner, frame: frame, kind: kind))
+                }
+                .onDisappear { controller.unregisterHomeTarget(at: slot, owner: owner) }
+        } else {
+            content
+        }
+    }
+}
+
+/// 首页各入口共用的详情转场、下拉和侧滑返回。
 @MainActor
 @Observable
 final class TicketTransitionController {
@@ -31,28 +90,22 @@ final class TicketTransitionController {
         case dismissing
     }
 
-    enum SourceKind {
-        /// 票根卡片：先沿虚线撕开，再由左侧封面图飞入
-        case ticketTear(cardFrame: CGRect, cardHeight: CGFloat, ordinal: Int?)
-        /// 海报墙：封面图直接从网格格位一镜到底飞入
-        case posterWall(cornerRadius: CGFloat)
-    }
+    enum Space { case page }
 
     struct Session: Identifiable {
         let id = UUID()
         let route: DetailRoute
         let record: MovieRecord
         let match: PosterMatch?
-        let posterStartFrame: CGRect
-        let startCornerRadii: RectangleCornerRadii
-        let sourceKind: SourceKind
+        var origin: HeroPosterTarget
+        let ordinal: Int?
         let cachedPoster: UIImage?
     }
 
     struct DismissFlight {
         let record: MovieRecord
         let cachedPoster: UIImage?
-        let startFrame: CGRect
+        let posterFrame: CGRect
         let endTarget: HeroPosterTarget
     }
 
@@ -65,11 +118,13 @@ final class TicketTransitionController {
     private(set) var targetPosterFrame: CGRect = .zero
 
     private(set) var dismissFlight: DismissFlight?
+    private(set) var returnOffset: CGSize = .zero
 
     /// 当前详情页纵向 ScrollView 是否在最顶部（供 UIKit 下滑手势判断何时接管）
     var detailScrollAtTop = true
     /// 位移和进度一起更新，只有随手指变化的视觉效果读取它。
-    var drag = DismissDrag()
+    private(set) var drag = DismissDrag()
+    private var dragSlot: HomePosterSlot?
 
     /// 背后首页的景深收退程度（0 = 原尺寸，1 = 退后到背景层）
     var backgroundRecession: CGFloat {
@@ -77,9 +132,9 @@ final class TicketTransitionController {
         return 1 - drag.progress
     }
 
-    /// 首页可见条目（海报墙格子或票根卡片左侧封面）在窗口坐标系下的位置
-    private var visibleTargets: [String: HeroPosterTarget] = [:]
-    /// 详情页当前海报在窗口坐标系下的实时位置（含拖拽缩放后的实时坐标）
+    /// 滚动时只更新落点和飞行层，不刷新整页。
+    @ObservationIgnored private var visibleTargets: [HomePosterSlot: HeroPosterTarget] = [:]
+    /// 详情画布内的海报位置，随分页和滚动更新，不包含整页的手势变换。
     @ObservationIgnored private var detailPosterFrames: [String: CGRect] = [:]
 
     private var alignmentFallbackTask: Task<Void, Never>?
@@ -95,57 +150,47 @@ final class TicketTransitionController {
     /// 票根撕开进入阶段隐藏整张票根卡片（由撕票层接管）；退出飞回时保留票纸，仅隐藏封面位
     func hidesWholeTicketCard(for recordID: String) -> Bool {
         guard let session, showsEntryOverlay else { return false }
-        if case .ticketTear = session.sourceKind {
-            return session.record.id == recordID
-        }
-        return false
+        return session.origin.isTicket && session.record.id == recordID
     }
 
-    /// 飞行期间只画一张海报，首页和详情页在同一帧交接。
-    func hidesPoster(for recordID: String) -> Bool {
+    func hidesHomePoster(at slot: HomePosterSlot) -> Bool {
+        if showsEntryOverlay { return session?.origin.slot == slot }
+        return (isClosing ? dismissFlight?.endTarget.slot : dragSlot) == slot
+    }
+
+    func hidesDetailPoster(for recordID: String) -> Bool {
         if showsEntryOverlay { return session?.record.id == recordID }
         return dismissFlight?.record.id == recordID
     }
 
     // MARK: - 坐标登记
 
-    func registerTicketCard(_ cardFrame: CGRect, height: CGFloat, for recordID: String) {
-        guard cardFrame.width > 0, cardFrame.height > 0 else { return }
-        let posterW = TicketCard.posterWidth(for: height)
-        let posterRect = CGRect(x: cardFrame.minX, y: cardFrame.minY, width: posterW, height: cardFrame.height)
-        visibleTargets[recordID] = HeroPosterTarget(
-            posterFrame: posterRect,
-            cornerRadii: RectangleCornerRadii(topLeading: 16, bottomLeading: 16, bottomTrailing: 0, topTrailing: 0)
+    fileprivate func register(_ target: HeroPosterTarget) {
+        visibleTargets[target.slot] = target
+        // 松手后首页可以立即滚动。只平移正在飞回的海报，保留原有弹簧动画。
+        guard let end = phase == .reversing ? session?.origin : dismissFlight?.endTarget,
+              end.slot == target.slot else { return }
+        returnOffset = CGSize(
+            width: target.posterFrame.minX - end.posterFrame.minX,
+            height: target.posterFrame.minY - end.posterFrame.minY
         )
     }
 
-    func registerPosterTile(_ posterFrame: CGRect, cornerRadius: CGFloat = 9, for recordID: String) {
-        guard posterFrame.width > 0, posterFrame.height > 0 else { return }
-        visibleTargets[recordID] = HeroPosterTarget(
-            posterFrame: posterFrame,
-            cornerRadii: RectangleCornerRadii(
-                topLeading: cornerRadius,
-                bottomLeading: cornerRadius,
-                bottomTrailing: cornerRadius,
-                topTrailing: cornerRadius
-            )
-        )
+    fileprivate func unregisterHomeTarget(at slot: HomePosterSlot, owner: Namespace.ID) {
+        guard visibleTargets[slot]?.owner == owner else { return }
+        visibleTargets.removeValue(forKey: slot)
+        if isClosing, hidesHomePoster(at: slot) { dismissImmediately() }
     }
 
-    func unregisterHomeTarget(for recordID: String) {
-        visibleTargets.removeValue(forKey: recordID)
-    }
-
-    /// 详情页海报上报自己在窗口（.global）坐标系下的实时位置
     func reportDetailPosterFrame(_ frame: CGRect, for recordID: String) {
         guard blocksHomeInteraction, frame.width > 50, frame.height > 50 else { return }
         detailPosterFrames[recordID] = frame
 
-        // 只有入场落点需要过滤未完成排版的坐标。滚动、翻页和拖动后的返程必须用实际位置。
+        // 只有入场落点需要过滤尚未完成排版的坐标。
         guard phase == .entering, !enterLaunched, session?.record.id == recordID,
               drag.progress == 0 else { return }
         let safe = Self.windowSafeAreaInsets()
-        let hasTrailingRail = safe.trailing >= 44 && safe.top < 36
+        let hasTrailingRail = safe.hasTrailingStatusRail
         let minExpectedY: CGFloat = hasTrailingRail ? 36 : (safe.top + Self.overlayTopBarHeight - 2)
         // 过滤未完成安全区排版时的异常顶部坐标与横向分页屏外坐标
         guard frame.minY >= minExpectedY else { return }
@@ -163,89 +208,32 @@ final class TicketTransitionController {
 
     // MARK: - 进入与退出
 
-    /// 从票根卡片进入：沿虚线撕开 + 左侧封面图一镜到底
-    func presentFromTicket(
+    /// 首页海报尚未完成排版时，交给系统导航。
+    func present(
         record: MovieRecord,
         match: PosterMatch?,
-        ordinal: Int?,
-        cardFrame: CGRect,
-        cardHeight: CGFloat,
-        sourceID: String
-    ) {
-        let posterW = TicketCard.posterWidth(for: cardHeight)
-        let posterStart = CGRect(x: cardFrame.minX, y: cardFrame.minY, width: posterW, height: cardFrame.height)
-        let startRadii = RectangleCornerRadii(topLeading: 16, bottomLeading: 16, bottomTrailing: 0, topTrailing: 0)
-
-        let haptic = UIImpactFeedbackGenerator(style: .medium)
-        haptic.prepare()
-        haptic.impactOccurred(intensity: 0.8)
-
-        startSession(
-            record: record,
-            match: match,
-            sourceID: sourceID,
-            posterStartFrame: posterStart,
-            startCornerRadii: startRadii,
-            sourceKind: .ticketTear(cardFrame: cardFrame, cardHeight: cardHeight, ordinal: ordinal)
-        )
-    }
-
-    /// 从海报墙进入：封面图直接一镜到底飞入详情页大海报位
-    func presentFromPosterWall(
-        record: MovieRecord,
-        match: PosterMatch?,
-        posterFrame: CGRect,
-        cornerRadius: CGFloat = 9,
-        sourceID: String
-    ) {
-        let startRadii = RectangleCornerRadii(
-            topLeading: cornerRadius,
-            bottomLeading: cornerRadius,
-            bottomTrailing: cornerRadius,
-            topTrailing: cornerRadius
-        )
-        startSession(
-            record: record,
-            match: match,
-            sourceID: sourceID,
-            posterStartFrame: posterFrame,
-            startCornerRadii: startRadii,
-            sourceKind: .posterWall(cornerRadius: cornerRadius)
-        )
-    }
-
-    private func startSession(
-        record: MovieRecord,
-        match: PosterMatch?,
+        at slot: HomePosterSlot,
         sourceID: String,
-        posterStartFrame: CGRect,
-        startCornerRadii: RectangleCornerRadii,
-        sourceKind: SourceKind
-    ) {
-        guard !blocksHomeInteraction else { return }
-        if isClosing { dismissImmediately() }
+        ordinal: Int?
+    ) -> Bool {
+        guard !blocksHomeInteraction else { return true }
+        guard let origin = visibleTargets[slot] else { return false }
+        if origin.isTicket {
+            let haptic = UIImpactFeedbackGenerator(style: .medium)
+            haptic.prepare()
+            haptic.impactOccurred(intensity: 0.8)
+        }
 
-        // 点开瞬间把当前点击格子的最新坐标同步进 visibleTargets，确保返回基准准确
-        visibleTargets[record.id] = HeroPosterTarget(
-            posterFrame: posterStartFrame,
-            cornerRadii: startCornerRadii
-        )
-
+        // 返回途中连点下一部时直接替换会话，避免中间的空状态把新详情一起移除。
+        resetMotion()
         let route = DetailRoute(recordID: record.id, sourceID: sourceID, scope: .all, transition: .heroOverlay)
-        dismissFlight = nil
-        enterLaunched = false
-        hasAlignedTarget = false
-        detailScrollAtTop = true
-        drag = DismissDrag()
         targetPosterFrame = computeExactTargetPosterFrame()
-        phase = .entering
         session = Session(
             route: route,
             record: record,
             match: match,
-            posterStartFrame: posterStartFrame,
-            startCornerRadii: startCornerRadii,
-            sourceKind: sourceKind,
+            origin: origin,
+            ordinal: ordinal,
             cachedPoster: PosterLoader.shared.bestCachedImage(for: match?.poster)
         )
 
@@ -256,11 +244,17 @@ final class TicketTransitionController {
             self.hasAlignedTarget = true
             self.launchEnterOnNextVSync()
         }
+        return true
     }
 
     private func launchEnterOnNextVSync() {
         guard let id = session?.id, phase == .entering, !enterLaunched else { return }
-        vsync.run { [weak self] in
+        var rate: CAFrameRateRange = .default
+        if #available(iOS 18.0, *), UserDefaults.standard.bool(forKey: Appearance.highRefreshRateKey),
+           let maximum = Self.activeKeyWindow()?.windowScene?.screen.maximumFramesPerSecond, maximum > 60 {
+            rate = HighRefreshRatePreference.range(for: maximum)
+        }
+        vsync.run(frameRate: rate) { [weak self] in
             guard let self, self.session?.id == id, self.phase == .entering else { return }
             // 撕票和海报各自使用视图上的动画曲线，等最后一个动画落定再交给真实海报。
             withAnimation(nil, completionCriteria: .removed) {
@@ -285,6 +279,29 @@ final class TicketTransitionController {
         }
     }
 
+    func setDrag(_ next: DismissDrag, for recordID: String) {
+        // 只在起手和回弹时切换首页封面，首页不跟着拖动进度重绘。
+        if drag.progress == 0, next.progress > 0 {
+            dragSlot = landing(for: recordID)?.target.slot
+        } else if next.progress == 0 {
+            dragSlot = nil
+        }
+        drag = next
+    }
+
+    /// 翻页后只回到当前影片的可见格位。封面已滚出屏幕时，整页直接退场。
+    private func landing(for recordID: String) -> (poster: CGRect, target: HeroPosterTarget)? {
+        guard let session, let poster = detailPosterFrames[recordID] else { return nil }
+        let slot = recordID == session.record.id ? session.origin.slot : .list(recordID)
+        guard let target = visibleTargets[slot] else { return nil }
+        let viewport = Self.activeKeyWindow()?.safeAreaLayoutGuide.layoutFrame ?? Self.windowBounds()
+        let visiblePoster = poster.intersection(viewport)
+        let visibleTarget = target.posterFrame.intersection(viewport)
+        guard min(visiblePoster.width, visiblePoster.height) >= 40,
+              min(visibleTarget.width, visibleTarget.height) >= 32 else { return nil }
+        return (poster, target)
+    }
+
     /// 退出详情页（下滑退出、左边缘右滑返回或点返回按钮）
     func dismiss(record: MovieRecord?, match: PosterMatch?) {
         guard let session, !isClosing else { return }
@@ -294,58 +311,46 @@ final class TicketTransitionController {
         }
 
         if phase == .entering, record?.id == session.record.id {
-            launchDismiss(.reversing)
+            // 轮播翻页途中打开又立即返回时，来源海报可能已经重新居中。
+            if let target = visibleTargets[session.origin.slot] {
+                self.session?.origin = target
+            }
+            phase = .reversing
             return
         }
 
-        // 翻页或滚动后，两端的海报都在屏幕上才飞回，否则随详情页淡出。
-        let bounds = Self.windowBounds()
-        let safe = Self.windowSafeAreaInsets()
-        var flight: DismissFlight?
-        if let record,
-           let frame = detailPosterFrames[record.id], bounds.intersects(frame),
-           let target = visibleTargets[record.id],
-           target.posterFrame.width > 20, target.posterFrame.height > 20,
-           target.posterFrame.maxY > safe.top + 16,
-           target.posterFrame.minY < bounds.height - safe.bottom - 16,
-           target.posterFrame.maxX > safe.leading + 10,
-           target.posterFrame.minX < bounds.width - safe.trailing - 10 {
-            flight = DismissFlight(
+        if let record, let (frame, target) = landing(for: record.id) {
+            dismissFlight = DismissFlight(
                 record: record,
                 cachedPoster: PosterLoader.shared.bestCachedImage(for: match?.poster),
-                startFrame: frame,
+                posterFrame: frame,
                 endTarget: target
             )
         }
-        launchDismiss(.dismissing, flight: flight)
+        phase = .dismissing
     }
 
-    private func launchDismiss(_ phase: Phase, flight: DismissFlight? = nil) {
-        guard let id = session?.id else { return }
-        withAnimation(nil, completionCriteria: .logicallyComplete) {
-            dismissFlight = flight
-            self.phase = phase
-        } completion: { [weak self] in
-            guard let self, self.session?.id == id, self.isClosing else { return }
-            self.dismissImmediately()
-        }
-    }
-
-    /// 连续打开影片、删除记录或接收分享时，立即结束旧转场。
-    func dismissImmediately() {
+    private func resetMotion() {
         alignmentFallbackTask?.cancel()
         vsync.cancel()
         detailPosterFrames.removeAll()
+        phase = .entering
+        enterLaunched = false
+        hasAlignedTarget = false
+        dismissFlight = nil
+        returnOffset = .zero
+        dragSlot = nil
+        detailScrollAtTop = true
+        drag = DismissDrag()
+    }
+
+    /// 删除记录或接收分享时也可以直接结束转场。
+    func dismissImmediately() {
         var tx = Transaction(animation: nil)
         tx.disablesAnimations = true
         withTransaction(tx) {
             session = nil
-            phase = .entering
-            enterLaunched = false
-            hasAlignedTarget = false
-            dismissFlight = nil
-            detailScrollAtTop = true
-            drag = DismissDrag()
+            resetMotion()
         }
     }
 
@@ -353,7 +358,7 @@ final class TicketTransitionController {
     private func computeExactTargetPosterFrame() -> CGRect {
         let bounds = Self.windowBounds()
         let safe = Self.windowSafeAreaInsets()
-        let hasTrailingRail = safe.trailing >= 44 && safe.top < 36
+        let hasTrailingRail = safe.hasTrailingStatusRail
         let usableWidth = bounds.width - safe.leading - safe.trailing
         let contentTop = hasTrailingRail ? 44 : (safe.top + Self.overlayTopBarHeight)
         // 与水平 SizeClass == .regular 对齐
@@ -442,17 +447,19 @@ private struct InteractiveDismissGesture: UIGestureRecognizerRepresentable {
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard enabled, gestureRecognizer.numberOfTouches == 0 else { return false }
-            // UIPan 的 translation 不包含识别前的起步距离，边缘判断要用落指位置。
             start = touch.location(in: gestureRecognizer.view)
             return true
         }
 
+        // 快速滑动时，首次识别前的位移可能占整段手势。方向、跟手和松手共用落指位置。
+        func displacement(of pan: UIPanGestureRecognizer) -> CGSize {
+            let point = pan.location(in: pan.view)
+            return CGSize(width: point.x - start.x, height: point.y - start.y)
+        }
+
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard enabled,
-                  let pan = gestureRecognizer as? UIPanGestureRecognizer,
-                  let view = pan.view else { return false }
-            let v = pan.velocity(in: view)
-            activeMode = .resolve(start: start, motion: CGSize(width: v.x, height: v.y), atTop: canPullDown())
+            guard enabled, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return false }
+            activeMode = .resolve(start: start, motion: displacement(of: pan), atTop: canPullDown())
             return activeMode != .none
         }
 
@@ -488,15 +495,14 @@ private struct InteractiveDismissGesture: UIGestureRecognizerRepresentable {
     }
 
     func handleUIGestureRecognizerAction(_ recognizer: UIPanGestureRecognizer, context: Context) {
-        let view = recognizer.view
-        let t = recognizer.translation(in: view)
-        let v = recognizer.velocity(in: view)
+        let translation = context.coordinator.displacement(of: recognizer)
         let mode = context.coordinator.activeMode
         switch recognizer.state {
         case .began, .changed:
-            onChanged(CGSize(width: t.x, height: t.y), mode)
+            onChanged(translation, mode)
         case .ended:
-            onEnded(CGSize(width: t.x, height: t.y), CGSize(width: v.x, height: v.y), mode)
+            let v = recognizer.velocity(in: recognizer.view)
+            onEnded(translation, CGSize(width: v.x, height: v.y), mode)
             context.coordinator.activeMode = .none
         case .cancelled, .failed:
             onEnded(.zero, .zero, .none)
@@ -605,9 +611,11 @@ private struct TicketDetailPresenter: View {
                     onDeleteClose: controller.dismissImmediately
                 )
                 .frame(width: fullGeo.size.width, height: fullGeo.size.height)
-                .modifier(DetailCardMotion(controller: controller))
+                .modifier(DetailCardMotion(
+                    controller: controller, session: session, page: fullGeo.frame(in: .global)
+                ))
 
-                DetailPosterFlight(controller: controller, session: session)
+                DetailEntryFlight(controller: controller, session: session)
                     .frame(width: fullGeo.size.width, height: fullGeo.size.height)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -619,16 +627,16 @@ private struct TicketDetailPresenter: View {
                 safeInsets = TicketTransitionController.windowSafeAreaInsets()
             }
         }
-        .ignoresSafeArea()
-        // 手势留在固定的全屏画布上，确认退出后让出整层触摸。
+        // 命中区域覆盖整个画布，包括 Duo 安全区内的侧栏按钮。
         .contentShape(Rectangle())
         .modifier(InteractiveDismissModifier(controller: controller, onChanged: updateDrag, onEnded: endDrag))
         .accessibilityAddTraits(.isModal)
+        .ignoresSafeArea()
     }
 
     private func updateDrag(_ translation: CGSize, _ mode: DismissDragMode) {
         guard !controller.isClosing else { return }
-        controller.drag = DismissDrag(translation: translation, mode: mode)
+        controller.setDrag(DismissDrag(translation: translation, mode: mode), for: currentRecordID)
     }
 
     private func endDrag(_ translation: CGSize, _ velocity: CGSize, _ mode: DismissDragMode) {
@@ -642,7 +650,7 @@ private struct TicketDetailPresenter: View {
             triggerDismiss()
         } else {
             withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
-                controller.drag = DismissDrag()
+                controller.setDrag(DismissDrag(), for: currentRecordID)
             }
         }
     }
@@ -656,7 +664,7 @@ private struct TicketDetailPresenter: View {
 }
 
 /// 海报起飞和落位只更新飞行层，不重新构建详情分页器。
-private struct DetailPosterFlight: View {
+private struct DetailEntryFlight: View {
     let controller: TicketTransitionController
     let session: TicketTransitionController.Session
 
@@ -668,37 +676,130 @@ private struct DetailPosterFlight: View {
                 targetPosterFrame: controller.targetPosterFrame,
                 controller: controller
             )
-        } else {
-            PosterReturnOverlay(flight: controller.dismissFlight)
         }
     }
 }
 
-/// 手势只移动整张卡片，分页器和预加载的相邻页面保持原布局。
+/// 裁切边界在详情画布内插值，整页和封面共用一个图层变换。
+private struct DetailCrop: Shape {
+    var frame: CGRect
+    var radii: RectangleCornerRadii
+
+    var animatableData: AnimatablePair<CGRect.AnimatableData, RectangleCornerRadii.AnimatableData> {
+        get { .init(frame.animatableData, radii.animatableData) }
+        set { (frame.animatableData, radii.animatableData) = (newValue.first, newValue.second) }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        UnevenRoundedRectangle(cornerRadii: radii, style: .continuous).path(in: frame)
+    }
+}
+
+private extension RectangleCornerRadii {
+    func beforeScaling(by scale: CGFloat) -> Self {
+        .init(topLeading: topLeading / scale, bottomLeading: bottomLeading / scale,
+              bottomTrailing: bottomTrailing / scale, topTrailing: topTrailing / scale)
+    }
+}
+
 private struct DetailCardMotion: ViewModifier {
     let controller: TicketTransitionController
+    let session: TicketTransitionController.Session
+    let page: CGRect
 
     func body(content: Content) -> some View {
         let drag = controller.drag
-        let fadeOnly = controller.phase == .dismissing && controller.dismissFlight == nil
-        let visible = controller.enterLaunched && !controller.isClosing
-        let shape = RoundedRectangle(cornerRadius: min(drag.progress * 1.6, 1) * 38, style: .continuous)
-        content
-            .clipShape(shape)
+        let flight = controller.dismissFlight
+        let fadeOnly = controller.phase == .dismissing && flight == nil
+        let crop: DetailCrop
+        let scale: CGSize
+        let offset: CGSize
+
+        if let flight {
+            // 把详情海报的中心对齐到首页落点。卡片从松手时的变换接续，四边同时收进封面。
+            let poster = flight.posterFrame
+            let target = flight.endTarget.posterFrame
+            scale = CGSize(width: target.width / poster.width, height: target.height / poster.height)
+            offset = CGSize(
+                width: target.midX - page.midX - (poster.midX - page.width / 2) * scale.width,
+                height: target.midY - page.midY - (poster.midY - page.height / 2) * scale.height
+            )
+            let visiblePoster = poster.intersection(CGRect(origin: .zero, size: page.size))
+            crop = DetailCrop(frame: visiblePoster, radii: flight.endTarget.cornerRadii.beforeScaling(by: scale.width))
+        } else if !controller.enterLaunched || controller.phase == .reversing {
+            let source = session.origin
+            crop = DetailCrop(frame: source.posterFrame.offsetBy(dx: -page.minX, dy: -page.minY),
+                              radii: source.cornerRadii)
+            scale = CGSize(width: 1, height: 1)
+            offset = .zero
+        } else {
+            let radius = min(drag.progress * 1.6, 1) * 38
+            crop = DetailCrop(frame: CGRect(origin: .zero, size: page.size),
+                              radii: .init(topLeading: radius, bottomLeading: radius,
+                                           bottomTrailing: radius, topTrailing: radius))
+            let s = fadeOnly ? drag.scale * 0.88 : drag.scale
+            scale = CGSize(width: s, height: s)
+            offset = CGSize(width: drag.offset.width, height: drag.offset.height + (fadeOnly ? 110 : 0))
+        }
+
+        let closing = controller.isClosing
+        let lifted = closing ? 0 : min(drag.progress * 2, 1)
+        let landing: Animation = controller.phase == .reversing
+            ? session.origin.flightCurve
+            : .timingCurve(0.30, 0.12, 0.32, 1, duration: 0.36 - 0.1 * drag.progress)
+        return content
+            .coordinateSpace(name: TicketTransitionController.Space.page)
+            .clipShape(crop)
             .background {
-                // 阴影只取圆角轮廓，避免用整页文字、玻璃控件和海报绘制阴影。
-                shape.fill(Palette.background)
-                    .shadow(color: .black.opacity(min(drag.progress * 2, 0.3)), radius: 24, y: 12)
+                crop.fill(Palette.background)
+                    .shadow(color: .black.opacity(lifted * 0.3), radius: 24, y: 12)
             }
-            // 只改变画面，避免缩小卡片时分页器误以为相邻页面进入了可见区。
+            .overlay {
+                if let flight {
+                    // 海报可以部分滚出屏幕。只裁切下面的纸面，缩回时让完整封面随画布一起进入屏幕。
+                    StaticPosterView(image: flight.cachedPoster, title: flight.record.title)
+                        .frame(width: flight.posterFrame.width, height: flight.posterFrame.height)
+                        .clipped()
+                        .drawingGroup()
+                        .transition(PosterLanding(frame: flight.posterFrame, radii: crop.radii))
+                }
+            }
             .visualEffect { content, _ in
                 content
-                    .scaleEffect(fadeOnly ? 0.88 : drag.scale)
-                    .offset(x: drag.offset.width, y: drag.offset.height + (fadeOnly ? 110 : 0))
-                    .opacity(visible ? 1 : 0)
+                    .scaleEffect(x: scale.width, y: scale.height)
+                    .offset(x: offset.width, y: offset.height)
+                    .opacity(fadeOnly ? 0 : 1)
             }
-            .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.38).delay(0.03), value: controller.enterLaunched)
-            .animation(.easeOut(duration: 0.22), value: controller.isClosing)
+            .animation(session.origin.flightCurve, value: controller.enterLaunched)
+            // 最后一次拖动和松手可能合在同一帧。只等实际绘制收回动画的事务结束。
+            .transaction(value: closing) { [weak controller, id = session.id] transaction in
+                guard closing else { return }
+                transaction.animation = landing
+                transaction.addAnimationCompletion {
+                    guard let controller, controller.session?.id == id, controller.isClosing else { return }
+                    controller.dismissImmediately()
+                }
+            }
+            .offset(controller.returnOffset)
+    }
+}
+
+/// 落位时恢复入口的圆角，票根靠票纸的一侧为直角。
+private struct PosterLanding: Transition {
+    let frame: CGRect
+    let radii: RectangleCornerRadii
+
+    func body(content: Content, phase: TransitionPhase) -> some View {
+        let arrived = phase.isIdentity
+        let shape = UnevenRoundedRectangle(
+            cornerRadii: arrived ? radii : .init(topLeading: 14, bottomLeading: 14, bottomTrailing: 14, topTrailing: 14),
+            style: .continuous
+        )
+        content
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(arrived ? 0 : 0.1), lineWidth: 1))
+            .shadow(color: .black.opacity(arrived ? 0 : 0.45), radius: 26, y: arrived ? 5 : 16)
+            .position(x: frame.midX, y: frame.midY)
     }
 }
 
@@ -710,16 +811,12 @@ private struct HeroEnterOverlay: View {
     let targetPosterFrame: CGRect
     let controller: TicketTransitionController
 
-    private var isTicketTear: Bool {
-        if case .ticketTear = session.sourceKind { return true }
-        return false
-    }
-
     var body: some View {
         GeometryReader { ownGeo in
+            let isTicketTear = session.origin.isTicket
             let origin = ownGeo.frame(in: .global).origin
-            let startRect = session.posterStartFrame.offsetBy(dx: -origin.x, dy: -origin.y)
-            let endRect = targetPosterFrame.offsetBy(dx: -origin.x, dy: -origin.y)
+            let startRect = session.origin.posterFrame.offsetBy(dx: -origin.x, dy: -origin.y)
+            let endRect = targetPosterFrame
 
             let baseW = max(endRect.width, 1)
             let baseH = max(endRect.height, 1)
@@ -728,25 +825,17 @@ private struct HeroEnterOverlay: View {
             let scaleAvg = max((startScaleX + startScaleY) / 2, 0.01)
 
             // 固定使用目标尺寸渲染一次纹理，起飞时用纯 GPU scaleEffect + position 驱动，避免逐帧重算布局和阴影模糊
-            let startUnscaledRadii = RectangleCornerRadii(
-                topLeading: session.startCornerRadii.topLeading / scaleAvg,
-                bottomLeading: session.startCornerRadii.bottomLeading / scaleAvg,
-                bottomTrailing: session.startCornerRadii.bottomTrailing / scaleAvg,
-                topTrailing: session.startCornerRadii.topTrailing / scaleAvg
-            )
+            let startUnscaledRadii = session.origin.cornerRadii.beforeScaling(by: scaleAvg)
             let endRadii = RectangleCornerRadii(topLeading: 14, bottomLeading: 14, bottomTrailing: 14, topTrailing: 14)
             let posterShape = UnevenRoundedRectangle(cornerRadii: launched ? endRadii : startUnscaledRadii, style: .continuous)
-            let flightCurve: Animation = isTicketTear
-                ? .spring(response: 0.44, dampingFraction: 0.90).delay(0.04)
-                : .spring(response: 0.42, dampingFraction: 0.90)
 
             ZStack(alignment: .topLeading) {
                 // 若来自票根卡片，渲染沿虚线撕裂的左右票纸（全走 GPU 纹理缓存）
-                if case let .ticketTear(rawCardFrame, cardHeight, ordinal) = session.sourceKind {
+                if isTicketTear {
                     ticketTearPaper(
-                        cardRect: rawCardFrame.offsetBy(dx: -origin.x, dy: -origin.y),
-                        cardHeight: cardHeight,
-                        ordinal: ordinal
+                        cardRect: session.origin.frame.offsetBy(dx: -origin.x, dy: -origin.y),
+                        cardHeight: session.origin.frame.height,
+                        ordinal: session.ordinal
                     )
                 }
 
@@ -756,7 +845,7 @@ private struct HeroEnterOverlay: View {
                     .clipped()
                     .drawingGroup()
                     .overlay(alignment: isTicketTear ? .topLeading : .topTrailing) {
-                        if session.record.isUpcoming {
+                        if session.record.isUpcoming, case .list = session.origin.slot {
                             Text("待看")
                                 .font(.system(size: 10 / scaleAvg, weight: .bold))
                                 .padding(.horizontal, 6 / scaleAvg)
@@ -784,8 +873,9 @@ private struct HeroEnterOverlay: View {
                     // 入场中途下拉时，飞行中的海报与详情页共用同一个缩放中心和位移。
                     .scaleEffect(launched ? controller.drag.scale : 1)
                     .offset(launched ? controller.drag.offset : .zero)
-                    .animation(flightCurve, value: launched)
+                    .animation(session.origin.flightCurve, value: launched)
             }
+            .offset(controller.returnOffset)
         }
     }
 
@@ -849,63 +939,6 @@ private struct HeroEnterOverlay: View {
     }
 }
 
-// MARK: - 退出舞台：封面图纯 GPU 仿射变换一镜到底飞回首页格位 / 票根
-
-private struct PosterReturnOverlay: View {
-    let flight: TicketTransitionController.DismissFlight?
-
-    var body: some View {
-        GeometryReader { geo in
-            if let flight {
-                StaticPosterView(image: flight.cachedPoster, title: flight.record.title)
-                    .frame(width: flight.startFrame.width, height: flight.startFrame.height)
-                    .clipped()
-                    .drawingGroup()
-                    .transition(PosterReturnTransition(
-                        start: flight.startFrame,
-                        target: flight.endTarget,
-                        origin: geo.frame(in: .global).origin
-                    ))
-            }
-        }
-        .animation(.spring(response: 0.36, dampingFraction: 0.9), value: flight?.record.id)
-    }
-}
-
-/// 插入时从手指松开的位置飞回，和详情淡出共用同一帧。
-private struct PosterReturnTransition: Transition {
-    let start: CGRect
-    let target: HeroPosterTarget
-    let origin: CGPoint
-
-    func body(content: Content, phase: TransitionPhase) -> some View {
-        let arrived = phase.isIdentity
-        let end = target.posterFrame
-        let scaleX = end.width / start.width
-        let scaleY = end.height / start.height
-        let scale = (scaleX + scaleY) / 2
-        let radii = target.cornerRadii
-        let shape = UnevenRoundedRectangle(
-            topLeadingRadius: arrived ? radii.topLeading / scale : 14,
-            bottomLeadingRadius: arrived ? radii.bottomLeading / scale : 14,
-            bottomTrailingRadius: arrived ? radii.bottomTrailing / scale : 14,
-            topTrailingRadius: arrived ? radii.topTrailing / scale : 14,
-            style: .continuous
-        )
-        let rect = arrived ? end : start
-        content
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(.white.opacity(arrived ? 0 : 0.1), lineWidth: 1))
-            .shadow(
-                color: .black.opacity(arrived ? (radii.topTrailing == 0 ? 0 : 0.16) : 0.45),
-                radius: 26,
-                y: arrived ? 5 : 16
-            )
-            .scaleEffect(x: arrived ? scaleX : 1, y: arrived ? scaleY : 1)
-            .position(x: rect.midX - origin.x, y: rect.midY - origin.y)
-    }
-}
-
 /// 飞行中的纯静态海报（避免转场中途异步加载/切换图片导致闪烁）
 private struct StaticPosterView: View {
     let image: UIImage?
@@ -930,11 +963,12 @@ private final class NextVSync {
     private var handler: (() -> Void)?
     private var ticks = 0
 
-    func run(_ action: @escaping () -> Void) {
+    func run(frameRate: CAFrameRateRange, _ action: @escaping () -> Void) {
         cancel()
         handler = action
         ticks = 0
         let link = CADisplayLink(target: self, selector: #selector(step))
+        link.preferredFrameRateRange = frameRate
         link.add(to: .main, forMode: .common)
         self.link = link
     }

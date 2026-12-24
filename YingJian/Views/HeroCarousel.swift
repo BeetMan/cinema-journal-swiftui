@@ -1,11 +1,12 @@
 import SwiftUI
 import MovieTrackerCore
 
-/// 宽屏首页顶部的轮播大卡：待看场次、历史上的今天、观影随笔与跨年份随机回顾，自动翻页并支持一键换一批
+/// 首页顶部的轮播大卡：待看场次、历史上的今天、观影随笔与跨年份随机回顾，自动翻页并支持一键换一批
 struct HeroCarousel: View {
     let items: [HeroSlideItem]
     let library: Library
     let zoom: Namespace.ID
+    let open: (MovieRecord, String) -> Void
     var height: CGFloat = 320
     var compact: Bool = false
     var canRefresh: Bool = false
@@ -13,6 +14,7 @@ struct HeroCarousel: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isScrollEnabled) private var scrollEnabled
+    @Environment(TicketTransitionController.self) private var transition
     @State private var current: String?
     @State private var interacting = false
     @State private var progress: CGFloat = 0
@@ -31,7 +33,8 @@ struct HeroCarousel: View {
     }
 
     var body: some View {
-        let paused = interacting || !scrollEnabled || reduceMotion
+        // 返回时手势已经放行，自动换页要等海报落位再重新计时。
+        let paused = transition.isActive || interacting || !scrollEnabled || reduceMotion
         ScrollViewReader { proxy in
             pages
                 // 转屏、折叠后页宽变了，滚动位置会错开一截，重新对齐到当前页
@@ -72,7 +75,7 @@ struct HeroCarousel: View {
             guard !paused, items.count > 1 else { return }
             withAnimation(.linear(duration: interval)) { progress = 1 }
             try? await Task.sleep(for: .seconds(interval))
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, !transition.isActive, !interacting else { return }
             let next = items[(currentIndex + 1) % items.count].id
             withAnimation(.smooth(duration: 0.9)) { current = next }
         }
@@ -85,7 +88,11 @@ struct HeroCarousel: View {
             HStack(spacing: 0) {
                 ForEach(items) { item in
                     let source = "hero-\(item.record.id)"
-                    NavigationLink(value: DetailRoute(recordID: item.record.id, sourceID: source)) {
+                    Button {
+                        // 自动翻页途中仍能点中上一张，返回时要对准实际点中的海报。
+                        current = item.id
+                        open(item.record, source)
+                    } label: {
                         HeroSlide(
                             item: item,
                             match: library.poster(for: item.record),
@@ -191,6 +198,7 @@ private struct HeroSlide: View {
     /// 0…1，当前页随计时推近背景
     let drift: CGFloat
 
+    @Environment(TicketTransitionController.self) private var transition
     private var record: MovieRecord { item.record }
 
     private var badge: (icon: String, text: String) {
@@ -223,11 +231,26 @@ private struct HeroSlide: View {
     }
 
     var body: some View {
-        Group {
+        // 横竖屏沿用同一个海报视图，转屏时只更新落点。
+        HStack(alignment: compact ? .center : .bottom, spacing: compact ? 14 : 28) {
+            poster
             if compact {
-                compactBody
+                compactInfo
             } else {
-                wideBody
+                info
+                    .padding(.bottom, 16)
+                    .frame(maxWidth: 620, alignment: .leading)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.top, compact ? 16 : 28)
+        .padding(.horizontal, compact ? 16 : 28)
+        .padding(.bottom, compact ? 42 : 28)
+        .overlay(alignment: .topTrailing) {
+            if !compact {
+                ordinalBlock
+                    .padding(.top, 22)
+                    .padding(.trailing, 28)
             }
         }
         .frame(maxWidth: .infinity)
@@ -239,49 +262,18 @@ private struct HeroSlide: View {
         .accessibilityElement(children: .combine)
     }
 
-    private var wideBody: some View {
-        let posterHeight = height - 56
-        return HStack(alignment: .bottom, spacing: 28) {
-            PosterArt(path: match?.poster, title: record.title, size: "w500")
-                .frame(width: (posterHeight * 2 / 3).rounded(), height: posterHeight)
-                .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 11, style: .continuous)
-                        .strokeBorder(.white.opacity(0.12), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.5), radius: 20, y: 10)
-
-            info
-                .padding(.bottom, 16)
-                .frame(maxWidth: 620, alignment: .leading)
-            Spacer(minLength: 0)
-        }
-        .padding(28)
-        .overlay(alignment: .topTrailing) {
-            ordinalBlock
-                .padding(.top, 22)
-                .padding(.trailing, 28)
-        }
-    }
-
-    private var compactBody: some View {
-        let posterHeight = max(110, height - 64)
-        return HStack(alignment: .center, spacing: 14) {
-            PosterArt(path: match?.poster, title: record.title, size: "w342")
-                .frame(width: (posterHeight * 2 / 3).rounded(), height: posterHeight)
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .strokeBorder(.white.opacity(0.12), lineWidth: 1)
-                )
-                .shadow(color: .black.opacity(0.45), radius: 12, y: 6)
-
-            compactInfo
-            Spacer(minLength: 0)
-        }
-        .padding(.top, 16)
-        .padding(.horizontal, 16)
-        .padding(.bottom, 42)
+    private var poster: some View {
+        let posterHeight = compact ? max(110, height - 64) : height - 56
+        let radius: CGFloat = compact ? 9 : 11
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let slot = HomePosterSlot.banner(record.id)
+        return PosterArt(path: match?.poster, title: record.title, size: compact ? "w342" : "w500")
+            .frame(width: (posterHeight * 2 / 3).rounded(), height: posterHeight)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(0.12), lineWidth: 1))
+            .shadow(color: .black.opacity(compact ? 0.45 : 0.5), radius: compact ? 12 : 20, y: compact ? 6 : 10)
+            .opacity(transition.hidesHomePoster(at: slot) ? 0 : 1)
+            .modifier(HomePosterAnchor(controller: transition, slot: slot, kind: .poster(radius: radius)))
     }
 
     private var compactInfo: some View {

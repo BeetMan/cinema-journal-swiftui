@@ -167,9 +167,7 @@ struct ViewingMapView: View {
             let stops = [collapsed, medium, expanded]
             let resting = stops[level.rawValue]
             let viewport = CGSize(width: size.width, height: size.height - (isFullscreen ? 0 : min(resting, medium)))
-            // 只有 Duo 展开态（顶部无刘海、右侧有状态栏安全区）才需要给面板让出右栏；
-            // 普通 iPhone 横屏的底部 Home 指示条安全区不是右栏。
-            let hasTrailingRail = insets.trailing >= 44 && insets.top < 36
+            let hasTrailingRail = insets.hasTrailingStatusRail
             let baseTop = hasTrailingRail ? max(insets.top, 16) : insets.top
             let mapTop = baseTop + (isFullscreen && current != nil ? 60 : 0)
             let mapLeading = hasTrailingRail ? max(insets.leading, 16) : insets.leading

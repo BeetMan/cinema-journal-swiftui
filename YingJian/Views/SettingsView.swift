@@ -9,7 +9,7 @@ struct SettingsView: View {
     @Environment(MovieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
-    @AppStorage(Appearance.highRefreshRateKey) private var preferHighRefreshRate = false
+    @Environment(RefreshRateStatus.self) private var refreshRate
     @AppStorage(VisionSettings.modeKey) private var visionModeRaw = ""
     @AppStorage(VisionSettings.providerKey) private var visionProviderID = VisionProvider.deepseek.id
 
@@ -60,13 +60,13 @@ struct SettingsView: View {
                     }
                     .pickerStyle(.segmented)
                     if #available(iOS 18.0, *) {
-                        Toggle("优先高刷新率", isOn: $preferHighRefreshRate)
+                        HighRefreshRateSetting()
                     }
                 } header: {
                     Text("外观")
                 } footer: {
-                    if #available(iOS 18.0, *) {
-                        Text("在支持高刷新率的屏幕上，滑动和动画会优先使用最高刷新率，可能增加耗电。实际帧率由系统调节。")
+                    if #available(iOS 18.0, *), refreshRate.maximum > 60 {
+                        Text("开启后，App 在前台持续请求最高刷新率（\(refreshRate.maximum) Hz），会增加耗电。低电量模式和“限制帧速率”会影响实际频率。")
                     }
                 }
                 .listRowBackground(Palette.surface)
@@ -494,6 +494,32 @@ struct SettingsView: View {
 
     private var version: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "—"
+    }
+}
+
+private struct HighRefreshRateSetting: View {
+    @Environment(RefreshRateStatus.self) private var status
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(Appearance.highRefreshRateKey) private var enabled = false
+
+    var body: some View {
+        if status.maximum > 60 {
+            Toggle("优先高刷新率", isOn: $enabled)
+            if enabled && scenePhase == .active {
+                LabeledContent("当前界面更新频率") {
+                    Text(status.updatesPerSecond.map { "约 \($0) Hz" } ?? "测量中…")
+                        .monospacedDigit()
+                        .contentTransition(.identity)
+                }
+                .onAppear {
+                    status.updatesPerSecond = nil
+                    status.measuring = true
+                }
+                .onDisappear { status.measuring = false }
+            }
+        } else if status.maximum > 0 {
+            LabeledContent("当前屏幕最高刷新率", value: "\(status.maximum) Hz")
+        }
     }
 }
 

@@ -38,7 +38,7 @@ struct ScreeningView: View {
 
     /// iPhone Duo 外屏右侧相机/侧栏安全区形态
     private var hasTrailingRail: Bool {
-        safeAreaInsets.trailing >= 44 && safeAreaInsets.top < 36
+        safeAreaInsets.hasTrailingStatusRail
     }
 
     private let interval: Double = 6

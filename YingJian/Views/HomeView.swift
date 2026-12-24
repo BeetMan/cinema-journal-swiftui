@@ -59,7 +59,9 @@ struct HomeView: View {
                     HomeHighlights(
                         zoom: zoom, wide: wide,
                         day: Calendar.current.startOfDay(for: Date()), heroSeed: $heroSeed
-                    )
+                    ) { record, source in
+                        openPoster(record, at: .banner(record.id), source: source)
+                    }
                     .reportsTopRow(HomeFeed.heroID, to: tracker)
                     .id(HomeFeed.heroID)
 
@@ -141,29 +143,28 @@ struct HomeView: View {
         }
     }
 
+    private func openPoster(_ record: MovieRecord, at slot: HomePosterSlot, source: String, ordinal: Int? = nil) {
+        if !reduceMotion, let ticketTransition,
+           ticketTransition.present(
+               record: record, match: store.library.poster(for: record), at: slot, sourceID: source, ordinal: ordinal
+           ) {
+            return
+        }
+        pushDetail(DetailRoute(recordID: record.id, sourceID: source), true)
+    }
+
     private func tile(_ record: MovieRecord, in section: YearSection, match: PosterMatch?) -> some View {
         let source = "wall-\(record.id)"
-        return PosterTileCell(
-            record: record,
-            match: match,
-            zoom: zoom,
-            sourceID: source,
-            posterHidden: ticketTransition?.hidesPoster(for: record.id) ?? false,
-            onPosterFrameChange: { ticketTransition?.registerPosterTile($0, cornerRadius: 9, for: record.id) },
-            onDisappear: { ticketTransition?.unregisterHomeTarget(for: record.id) }
-        ) { posterFrame in
-            if reduceMotion || posterFrame.width <= 0 || posterFrame.height <= 0 || ticketTransition == nil {
-                pushDetail(DetailRoute(recordID: record.id, sourceID: source, transition: .zoom), true)
-            } else {
-                ticketTransition?.presentFromPosterWall(
-                    record: record,
-                    match: match,
-                    posterFrame: posterFrame,
-                    cornerRadius: 9,
-                    sourceID: source
-                )
-            }
+        let slot = HomePosterSlot.list(record.id)
+        return Button {
+            openPoster(record, at: slot, source: source)
+        } label: {
+            PosterTile(
+                record: record, match: match, zoom: zoom, sourceID: source,
+                homeTransition: ticketTransition
+            )
         }
+        .buttonStyle(.plain)
         .contextMenu { menu(for: record, in: section) }
     }
 
@@ -171,30 +172,20 @@ struct HomeView: View {
         let source = "card-\(record.id)"
         let match = library.poster(for: record)
         let ordinal = library.ordinal(of: record.id)
-        let cardHeight: CGFloat = wide ? 196 : 180
-        return TicketCardCell(
-            record: record,
-            match: match,
-            ordinal: ordinal,
-            height: cardHeight,
-            wholeHidden: ticketTransition?.hidesWholeTicketCard(for: record.id) ?? false,
-            posterHidden: ticketTransition?.hidesPoster(for: record.id) ?? false,
-            onFrameChange: { ticketTransition?.registerTicketCard($0, height: cardHeight, for: record.id) },
-            onDisappear: { ticketTransition?.unregisterHomeTarget(for: record.id) }
-        ) { cardFrame in
-            if reduceMotion || cardFrame.width <= 0 || cardFrame.height <= 0 || ticketTransition == nil {
-                pushDetail(DetailRoute(recordID: record.id, sourceID: source, transition: .zoom), true)
-            } else {
-                ticketTransition?.presentFromTicket(
-                    record: record,
-                    match: match,
-                    ordinal: ordinal,
-                    cardFrame: cardFrame,
-                    cardHeight: cardHeight,
-                    sourceID: source
-                )
-            }
+        let slot = HomePosterSlot.list(record.id)
+        let wholeHidden = ticketTransition?.hidesWholeTicketCard(for: record.id) ?? false
+        return Button {
+            openPoster(record, at: slot, source: source, ordinal: ordinal)
+        } label: {
+            TicketCard(
+                record: record, match: match, ordinal: ordinal, height: wide ? 196 : 180,
+                posterHidden: ticketTransition?.hidesHomePoster(at: slot) ?? false
+            )
         }
+        .buttonStyle(.plain)
+        // 撕票反向播放时仍能点原位置重新打开。
+        .visualEffect { content, _ in content.opacity(wholeHidden ? 0 : 1) }
+        .modifier(HomePosterAnchor(controller: ticketTransition, slot: slot, kind: .ticket))
         .zoomSource(source, in: zoom)
         .contextMenu { menu(for: record, in: section) }
     }
@@ -217,6 +208,7 @@ private struct HomeHighlights: View {
     let wide: Bool
     let day: Date
     @Binding var heroSeed: UInt64
+    let open: (MovieRecord, String) -> Void
 
     var body: some View {
         let library = store.library
@@ -226,6 +218,7 @@ private struct HomeHighlights: View {
                 items: items,
                 library: library,
                 zoom: zoom,
+                open: open,
                 height: wide ? 320 : 214,
                 compact: !wide,
                 canRefresh: library.hasRandomizablePool,
@@ -386,8 +379,7 @@ struct PosterTile: View {
     let match: PosterMatch?
     let zoom: Namespace.ID
     let sourceID: String
-    var posterHidden = false
-    var onPosterFrame: ((CGRect) -> Void)? = nil
+    var homeTransition: TicketTransitionController?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -412,12 +404,8 @@ struct PosterTile: View {
                     }
                 }
                 .shadow(color: .black.opacity(0.16), radius: 10, y: 5)
-                .opacity(posterHidden ? 0 : 1)
-                .onGeometryChange(for: CGRect.self) {
-                    $0.frame(in: .global)
-                } action: { rect in
-                    onPosterFrame?(rect)
-                }
+                .opacity(homeTransition?.hidesHomePoster(at: .list(record.id)) == true ? 0 : 1)
+                .modifier(HomePosterAnchor(controller: homeTransition, slot: .list(record.id), kind: .poster(radius: 9)))
                 .zoomSource(sourceID, in: zoom)
 
             VStack(alignment: .leading, spacing: 3) {
@@ -517,75 +505,5 @@ private struct MarqueeText: View {
                 }
             }
             .clipped()
-    }
-}
-
-// MARK: - 海报墙格子入口（记录封面位置以衔接一镜到底）
-
-private struct PosterTileCell: View {
-    let record: MovieRecord
-    let match: PosterMatch?
-    let zoom: Namespace.ID
-    let sourceID: String
-    let posterHidden: Bool
-    let onPosterFrameChange: (CGRect) -> Void
-    let onDisappear: () -> Void
-    let onTap: (CGRect) -> Void
-
-    @State private var posterFrame: CGRect = .zero
-
-    var body: some View {
-        Button {
-            onTap(posterFrame)
-        } label: {
-            PosterTile(
-                record: record,
-                match: match,
-                zoom: zoom,
-                sourceID: sourceID,
-                posterHidden: posterHidden
-            ) { rect in
-                posterFrame = rect
-                onPosterFrameChange(rect)
-            }
-        }
-        .buttonStyle(.plain)
-        .onDisappear { onDisappear() }
-    }
-}
-
-// MARK: - 票根卡片入口（记录屏幕位置以衔接撕票转场）
-
-private struct TicketCardCell: View {
-    let record: MovieRecord
-    let match: PosterMatch?
-    let ordinal: Int?
-    let height: CGFloat
-    let wholeHidden: Bool
-    let posterHidden: Bool
-    let onFrameChange: (CGRect) -> Void
-    let onDisappear: () -> Void
-    let onTap: (CGRect) -> Void
-
-    @State private var frame: CGRect = .zero
-
-    var body: some View {
-        Button {
-            onTap(frame)
-        } label: {
-            TicketCard(record: record, match: match, ordinal: ordinal, height: height, posterHidden: posterHidden)
-        }
-        .buttonStyle(.plain)
-        // 撕票反向播放时仍能点原位置重新打开。
-        .visualEffect { [wholeHidden] content, _ in
-            content.opacity(wholeHidden ? 0 : 1)
-        }
-        .onGeometryChange(for: CGRect.self) {
-            $0.frame(in: .global)
-        } action: { rect in
-            frame = rect
-            onFrameChange(rect)
-        }
-        .onDisappear { onDisappear() }
     }
 }

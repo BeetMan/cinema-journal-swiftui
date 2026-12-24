@@ -57,6 +57,7 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
     @AppStorage(Appearance.highRefreshRateKey) private var preferHighRefreshRate = false
+    @State private var refreshRate = RefreshRateStatus()
     @AppStorage(HomeLayout.storageKey) private var layout = HomeLayout.wall
     @State private var path = NavigationPath()
     @State private var sheet: HomeSheet?
@@ -67,9 +68,8 @@ struct ContentView: View {
     @State private var safeAreaInsets = EdgeInsets()
     @Namespace private var zoom
 
-    /// iPhone Duo 展开态的右侧状态栏形态：右侧留出较宽安全区、顶部无刘海安全区
     private var hasTrailingRail: Bool {
-        safeAreaInsets.trailing >= 44 && safeAreaInsets.top < 36
+        safeAreaInsets.hasTrailingStatusRail
     }
 
     private var showFAB: Bool {
@@ -203,8 +203,9 @@ struct ContentView: View {
         .sensoryFeedback(.success, trigger: undoTrigger)
         .background(Palette.background.ignoresSafeArea())
         .background {
-            if #available(iOS 18.0, *), preferHighRefreshRate {
-                HighRefreshRatePreference().allowsHitTesting(false)
+            if #available(iOS 18.0, *) {
+                HighRefreshRatePreference(status: refreshRate, enabled: preferHighRefreshRate && scenePhase == .active)
+                    .allowsHitTesting(false)
             }
         }
         .alert("未能保存更改", isPresented: Binding(
@@ -231,6 +232,7 @@ struct ContentView: View {
                 }
             }
             .environment(store)
+            .environment(refreshRate)
         }
         .fullScreenCover(item: $screening) { screening in
             ScreeningView(screening: screening)

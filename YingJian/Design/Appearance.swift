@@ -35,24 +35,83 @@ enum Appearance: String, CaseIterable, Identifiable {
     }
 }
 
-/// 只在系统已有界面更新时请求高帧率，静止时不额外驱动刷新。
+/// 统计系统实际给 App 的界面更新次数，读数只在设置页显示时采集。
+@MainActor
+@Observable
+final class RefreshRateStatus {
+    var maximum = 0
+    var updatesPerSecond: Int?
+    @ObservationIgnored var measuring = false
+}
+
 @available(iOS 18.0, *)
 struct HighRefreshRatePreference: UIViewRepresentable {
+    let status: RefreshRateStatus
+    let enabled: Bool
+
+    static func range(for maximum: Int) -> CAFrameRateRange {
+        let fps = Float(maximum)
+        return CAFrameRateRange(minimum: fps, maximum: fps, preferred: fps)
+    }
+
     final class Anchor: UIView {
-        private lazy var link = UIUpdateLink(view: self)
+        let status: RefreshRateStatus
+        private var link: UIUpdateLink?
+        private var start: TimeInterval?
+        private var count = 0
+        var enabled = false {
+            didSet { if enabled != oldValue { updateLink() } }
+        }
+
+        init(status: RefreshRateStatus) {
+            self.status = status
+            super.init(frame: .zero)
+        }
+
+        required init?(coder: NSCoder) { nil }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            guard let screen = window?.windowScene?.screen, screen.maximumFramesPerSecond > 60 else {
-                link.isEnabled = false
+            updateLink()
+        }
+
+        private func updateLink() {
+            link?.isEnabled = false
+            link = nil
+            start = nil
+            guard let scene = window?.windowScene else { return }
+            let maximum = scene.screen.maximumFramesPerSecond
+            status.maximum = maximum
+            guard enabled, maximum > 60 else { return }
+            let link = UIUpdateLink(windowScene: scene) { [weak self] _, info in
+                self?.sample(info.modelTime)
+            }
+            link.preferredFrameRateRange = HighRefreshRatePreference.range(for: maximum)
+            link.requiresContinuousUpdates = true
+            link.isEnabled = true
+            self.link = link
+        }
+
+        private func sample(_ time: TimeInterval) {
+            guard status.measuring else {
+                start = nil
                 return
             }
-            let fps = Float(screen.maximumFramesPerSecond)
-            link.preferredFrameRateRange = CAFrameRateRange(minimum: fps, maximum: fps, preferred: fps)
-            link.isEnabled = true
+            guard let start else {
+                start = time
+                count = 0
+                return
+            }
+            count += 1
+            let elapsed = time - start
+            guard elapsed >= 1 else { return }
+            let rate = Int((Double(count) / elapsed).rounded())
+            if status.updatesPerSecond != rate { status.updatesPerSecond = rate }
+            self.start = time
+            count = 0
         }
     }
 
-    func makeUIView(context: Context) -> Anchor { Anchor() }
-    func updateUIView(_ uiView: Anchor, context: Context) {}
+    func makeUIView(context: Context) -> Anchor { Anchor(status: status) }
+    func updateUIView(_ uiView: Anchor, context: Context) { uiView.enabled = enabled }
 }
