@@ -9,6 +9,7 @@ struct SettingsView: View {
     @Environment(MovieStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
+    @AppStorage(Appearance.highRefreshRateKey) private var preferHighRefreshRate = false
     @AppStorage(VisionSettings.modeKey) private var visionModeRaw = ""
     @AppStorage(VisionSettings.providerKey) private var visionProviderID = VisionProvider.deepseek.id
 
@@ -53,11 +54,20 @@ struct SettingsView: View {
                 visionSection
                 posterSection
                 ratingSection
-                Section("外观") {
+                Section {
                     Picker("外观", selection: $appearance) {
                         ForEach(Appearance.allCases) { Text($0.label).tag($0) }
                     }
                     .pickerStyle(.segmented)
+                    if #available(iOS 18.0, *) {
+                        Toggle("优先高刷新率", isOn: $preferHighRefreshRate)
+                    }
+                } header: {
+                    Text("外观")
+                } footer: {
+                    if #available(iOS 18.0, *) {
+                        Text("在支持高刷新率的屏幕上，滑动和动画会优先使用最高刷新率，可能增加耗电。实际帧率由系统调节。")
+                    }
                 }
                 .listRowBackground(Palette.surface)
                 Section("关于") {

@@ -44,6 +44,7 @@ targets:
     info:
       path: YingJian/Info.plist
       properties:
+        CADisableMinimumFrameDurationOnPhone: true
         CFBundleName: 影见
         CFBundleDisplayName: 影见
         CFBundleShortVersionString: $(MARKETING_VERSION)

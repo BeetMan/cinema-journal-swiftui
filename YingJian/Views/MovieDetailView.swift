@@ -7,7 +7,6 @@ struct MovieDetailPager: View {
     let route: DetailRoute
     var overlayController: TicketTransitionController? = nil
     var overlaySafeInsets: EdgeInsets = EdgeInsets()
-    var overlayTopBarOpacity: Double = 1
     var onCurrentChange: ((String) -> Void)? = nil
     var onScrollAtTopChange: ((Bool) -> Void)? = nil
     var onOverlayClose: (() -> Void)? = nil
@@ -29,7 +28,6 @@ struct MovieDetailPager: View {
         route: DetailRoute,
         overlayController: TicketTransitionController? = nil,
         overlaySafeInsets: EdgeInsets = EdgeInsets(),
-        overlayTopBarOpacity: Double = 1,
         onCurrentChange: ((String) -> Void)? = nil,
         onScrollAtTopChange: ((Bool) -> Void)? = nil,
         onOverlayClose: (() -> Void)? = nil,
@@ -38,7 +36,6 @@ struct MovieDetailPager: View {
         self.route = route
         self.overlayController = overlayController
         self.overlaySafeInsets = overlaySafeInsets
-        self.overlayTopBarOpacity = overlayTopBarOpacity
         self.onCurrentChange = onCurrentChange
         self.onScrollAtTopChange = onScrollAtTopChange
         self.onOverlayClose = onOverlayClose
@@ -67,6 +64,7 @@ struct MovieDetailPager: View {
                     ForEach(ids, id: \.self) { id in
                         MovieDetailView(
                             recordID: id,
+                            overlayController: overlayController,
                             isCurrentPage: id == current,
                             topContentInset: topContentInset,
                             leadingSafeInset: leadingSafeInset,
@@ -89,8 +87,9 @@ struct MovieDetailPager: View {
         .clipShape(HorizontalClip())
         // 用同步 overlay 叠放导航控件：标准机在顶栏，iPhone Duo 自动归位到右侧侧边栏
         .overlay(alignment: .top) {
-            if isOverlay {
+            if let overlayController {
                 overlayChrome(ids: ids, record: record, library: library)
+                    .modifier(DetailBarFade(controller: overlayController))
             }
         }
         // 背景跟着当前这部片平滑过渡，旧图 100% 托底、新图 0 → 1 淡入，中间绝不闪黑
@@ -231,7 +230,6 @@ struct MovieDetailPager: View {
                 .padding(.trailing, 24)
                 .padding(.top, sizeClass == .regular ? 124 : 174)
             }
-            .opacity(overlayTopBarOpacity)
         } else {
             let actionPill = HStack(spacing: 11) {
                 overlayActionIcon("play.rectangle", label: "放映全部", width: 44, height: 44, iconSize: 17, disabled: record == nil) {
@@ -276,7 +274,6 @@ struct MovieDetailPager: View {
             .padding(.trailing, overlaySafeInsets.trailing)
             .frame(height: 44)
             .padding(.top, overlaySafeInsets.top)
-            .opacity(overlayTopBarOpacity)
         }
     }
 
@@ -336,6 +333,14 @@ struct MovieDetailPager: View {
         case .list(let list): list.filter { library.record(id: $0) != nil }
         }
         return ids.contains(route.recordID) ? ids : [route.recordID]
+    }
+}
+
+private struct DetailBarFade: ViewModifier {
+    let controller: TicketTransitionController
+
+    func body(content: Content) -> some View {
+        content.opacity(controller.isClosing ? 0 : max(0, 1 - controller.drag.progress * 2.4))
     }
 }
 
@@ -412,6 +417,7 @@ private struct TicketPhotoCard: View {
 /// 详情页的一页：海报 + 票根 + 影片资料；宽屏时海报在左、票根在右
 struct MovieDetailView: View {
     let recordID: String
+    let overlayController: TicketTransitionController?
     var isCurrentPage = true
     var topContentInset: CGFloat = 0
     var leadingSafeInset: CGFloat = 0
@@ -421,14 +427,11 @@ struct MovieDetailView: View {
     let onDelete: (MovieRecord) -> Void
 
     @Environment(MovieStore.self) private var store
-    @Environment(TicketTransitionController.self) private var ticketTransition: TicketTransitionController?
     @Environment(\.horizontalSizeClass) private var sizeClass
 
     var body: some View {
         let library = store.library
-        let hidePoster = ticketTransition?.hidesPoster(for: recordID) ?? false
-        let entering = ticketTransition?.phase == .entering && ticketTransition?.session?.record.id == recordID
-        let showContent = !entering || (ticketTransition?.enterLaunched ?? true)
+        let infoMotion = DetailInfoMotion(controller: isCurrentPage ? overlayController : nil)
         let topObserver = ScrollAtTopObserver(active: isCurrentPage, onAtTopChange: onScrollAtTopChange)
         if let record = library.record(id: recordID) {
             let match = library.poster(for: record)
@@ -440,7 +443,7 @@ struct MovieDetailView: View {
             ScrollView {
                 if sizeClass == .regular {
                     HStack(alignment: .top, spacing: 48) {
-                        poster(match, title: record.title, width: 320, hidden: hidePoster)
+                        poster(match, title: record.title, width: 320)
                             .padding(.top, 8)
                         VStack(alignment: .leading, spacing: 26) {
                             titleBlock(record, match: match, alignment: .leading)
@@ -450,8 +453,7 @@ struct MovieDetailView: View {
                             deleteButton(record)
                         }
                         .frame(maxWidth: 520)
-                        .offset(y: showContent ? 0 : 20)
-                        .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.4).delay(0.06), value: showContent)
+                        .modifier(infoMotion)
                     }
                     .padding(.horizontal, 40)
                     .padding(.top, topContentInset + 16)
@@ -463,7 +465,7 @@ struct MovieDetailView: View {
                     .modifier(topObserver)
                 } else {
                     VStack(spacing: 26) {
-                        poster(match, title: record.title, width: 210, hidden: hidePoster)
+                        poster(match, title: record.title, width: 210)
                             .padding(.top, topContentInset + 12)
                         VStack(spacing: 26) {
                             titleBlock(record, match: match, alignment: .center)
@@ -473,8 +475,7 @@ struct MovieDetailView: View {
                             deleteButton(record)
                                 .padding(.top, 6)
                         }
-                        .offset(y: showContent ? 0 : 20)
-                        .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.4).delay(0.06), value: showContent)
+                        .modifier(infoMotion)
                     }
                     .padding(.horizontal, 20)
                     .padding(.bottom, 48 + bottomSafeInset)
@@ -490,7 +491,7 @@ struct MovieDetailView: View {
         }
     }
 
-    private func poster(_ match: PosterMatch?, title: String, width: CGFloat, hidden: Bool) -> some View {
+    private func poster(_ match: PosterMatch?, title: String, width: CGFloat) -> some View {
         PosterArt(path: match?.poster, title: title, size: "w500")
             .frame(width: width, height: (width * 1.5).rounded())
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
@@ -499,16 +500,7 @@ struct MovieDetailView: View {
                     .strokeBorder(.white.opacity(0.1), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.45), radius: 26, y: 16)
-            .opacity(hidden ? 0 : 1)
-            .onGeometryChange(for: CGRect.self) {
-                $0.frame(in: .global)
-            } action: { frame in
-                ticketTransition?.reportDetailPosterFrame(
-                    frame,
-                    for: recordID,
-                    screenWidth: TicketTransitionController.windowBounds().width
-                )
-            }
+            .modifier(DetailPosterPosition(controller: overlayController, recordID: recordID, isCurrentPage: isCurrentPage))
     }
 
     @ViewBuilder
@@ -541,6 +533,42 @@ struct MovieDetailView: View {
                     .multilineTextAlignment(textAlignment)
             }
         }
+    }
+}
+
+private struct DetailPosterPosition: ViewModifier {
+    let controller: TicketTransitionController?
+    let recordID: String
+    let isCurrentPage: Bool
+
+    func body(content: Content) -> some View {
+        if let controller {
+            content
+                .opacity(controller.hidesPoster(for: recordID) ? 0 : 1)
+                .onGeometryChange(for: CGRect?.self) { [isCurrentPage] geo in
+                    isCurrentPage ? geo.frame(in: .global) : nil
+                } action: { frame in
+                    if let frame { controller.reportDetailPosterFrame(frame, for: recordID) }
+                }
+        } else {
+            content
+        }
+    }
+}
+
+/// 片名和观影信息稍晚于海报出现，拖动时随手指淡出，取消时跟随卡片回弹。
+private struct DetailInfoMotion: ViewModifier {
+    let controller: TicketTransitionController?
+
+    func body(content: Content) -> some View {
+        let entering = controller?.enterLaunched == false
+        let closing = controller?.isClosing == true
+        let progress = controller?.drag.progress ?? 0
+        content
+            .opacity(entering || closing ? 0 : 1 - progress)
+            .offset(y: entering ? 16 : 0)
+            .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.36).delay(0.07), value: entering)
+            .animation(.easeOut(duration: 0.15), value: closing)
     }
 }
 

@@ -56,9 +56,12 @@ struct HomeView: View {
                         // id 要放在最外层：懒加载还没排出来时，scrollTo 只认得这一层的 id
                         .id(HomeFeed.topID)
 
-                    hero(library)
-                        .reportsTopRow(HomeFeed.heroID, to: tracker)
-                        .id(HomeFeed.heroID)
+                    HomeHighlights(
+                        zoom: zoom, wide: wide,
+                        day: Calendar.current.startOfDay(for: Date()), heroSeed: $heroSeed
+                    )
+                    .reportsTopRow(HomeFeed.heroID, to: tracker)
+                    .id(HomeFeed.heroID)
 
                     ForEach(feed.rows) { row in
                         rowView(row, library: library)
@@ -74,7 +77,6 @@ struct HomeView: View {
             }
             // 时间轴代替系统滚动条
             .scrollIndicators(.hidden)
-            .scrollDisabled(ticketTransition?.blocksHomeInteraction == true)
             .onGeometryChange(for: CGFloat.self) { $0.size.width - 32 } action: { contentWidth = $0 }
             .overlay {
                 if feed.rows.count > 12 {
@@ -102,28 +104,6 @@ struct HomeView: View {
             Button("删除", role: .destructive) { store.delete(id: record.id) }
         } message: { record in
             Text("「\(record.title)」会从所有同步的设备上删除")
-        }
-    }
-
-    @ViewBuilder
-    private func hero(_ library: Library) -> some View {
-        let items = library.heroItems(seed: heroSeed)
-        if !items.isEmpty {
-            HeroCarousel(
-                items: items,
-                library: library,
-                zoom: zoom,
-                height: wide ? 320 : 214,
-                compact: !wide,
-                canRefresh: library.hasRandomizablePool,
-                onRefresh: {
-                    withAnimation(.smooth(duration: 0.35)) {
-                        heroSeed &+= 0x9E37_79B9_7F4A_7C15
-                    }
-                }
-            )
-            .padding(.horizontal, 16)
-            .padding(.top, wide ? 20 : 18)
         }
     }
 
@@ -227,6 +207,37 @@ struct HomeView: View {
             play(Screening(title: "\(section.year) 年", records: section.records, start: start))
         }
         Button("删除", systemImage: "trash", role: .destructive) { pendingDelete = record }
+    }
+}
+
+/// 将需要遍历片库的轮播选片与首页的转场状态分开。
+private struct HomeHighlights: View {
+    @Environment(MovieStore.self) private var store
+    let zoom: Namespace.ID
+    let wide: Bool
+    let day: Date
+    @Binding var heroSeed: UInt64
+
+    var body: some View {
+        let library = store.library
+        let items = library.heroItems(on: day, seed: heroSeed)
+        if !items.isEmpty {
+            HeroCarousel(
+                items: items,
+                library: library,
+                zoom: zoom,
+                height: wide ? 320 : 214,
+                compact: !wide,
+                canRefresh: library.hasRandomizablePool,
+                onRefresh: {
+                    withAnimation(.smooth(duration: 0.35)) {
+                        heroSeed &+= 0x9E37_79B9_7F4A_7C15
+                    }
+                }
+            )
+            .padding(.horizontal, 16)
+            .padding(.top, wide ? 20 : 18)
+        }
     }
 }
 

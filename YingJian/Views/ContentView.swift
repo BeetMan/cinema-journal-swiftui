@@ -56,6 +56,7 @@ struct ContentView: View {
     @Environment(MovieStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
+    @AppStorage(Appearance.highRefreshRateKey) private var preferHighRefreshRate = false
     @AppStorage(HomeLayout.storageKey) private var layout = HomeLayout.wall
     @State private var path = NavigationPath()
     @State private var sheet: HomeSheet?
@@ -76,8 +77,7 @@ struct ContentView: View {
     }
 
     var body: some View {
-        let recession = ticketTransition.backgroundRecession
-        let detailActive = ticketTransition.blocksHomeInteraction
+        let toolbarLock = HomeToolbarLock(controller: ticketTransition)
         ZStack {
             NavigationStack(path: $path) {
                 Group {
@@ -100,7 +100,6 @@ struct ContentView: View {
                     }
                 }
                 .background(Palette.background)
-                .accessibilityHidden(detailActive)
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationDestination(for: DetailRoute.self) { route in
                     if route.transition == .zoom {
@@ -136,7 +135,7 @@ struct ContentView: View {
                                     .foregroundStyle(Palette.ink)
                             }
                             .accessibilityLabel("观影统计")
-                            .disabled(detailActive)
+                            .modifier(toolbarLock)
                         }
                     }
                     ToolbarItemGroup(placement: .topBarTrailing) {
@@ -148,25 +147,19 @@ struct ContentView: View {
                                     .foregroundStyle(Palette.ink)
                             }
                             .accessibilityLabel("搜索与筛选")
-                            .disabled(detailActive)
+                            .modifier(toolbarLock)
                         }
-                        syncButton.disabled(detailActive)
-                        moreMenu.disabled(detailActive)
+                        syncButton.modifier(toolbarLock)
+                        moreMenu.modifier(toolbarLock)
                     }
                 }
             }
-            // 详情页入场和拖动时锁住首页（含系统导航栏），确认退出就恢复操作。
-            .allowsHitTesting(!detailActive)
+            .modifier(HomeInteraction(controller: ticketTransition))
             .overlay {
-                Color.black
-                    .opacity(recession * 0.25)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
+                HomeDimmer(controller: ticketTransition)
             }
-            .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.4), value: ticketTransition.enterLaunched)
-            .animation(.spring(response: 0.36, dampingFraction: 0.9), value: ticketTransition.dismissLaunched)
 
-            if showFAB && !detailActive {
+            if showFAB {
                 AddRecordFAB(
                     diameter: hasTrailingRail ? 48 : 56,
                     onAdd: { sheet = .add },
@@ -180,15 +173,12 @@ struct ContentView: View {
                 .transition(.scale(scale: 0.78).combined(with: .opacity))
             }
 
-            if let session = ticketTransition.session {
-                TicketDetailPresenter(controller: ticketTransition, session: session)
-                    .id(session.id)
-            }
+            TicketDetailOverlay(controller: ticketTransition)
         }
         .animation(.snappy(duration: 0.24), value: showFAB)
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeAreaInsets = $0 }
         .overlay(alignment: .bottom) {
-            if let pending = store.pendingUndo, !detailActive {
+            if let pending = store.pendingUndo, !ticketTransition.blocksHomeInteraction {
                 UndoDeleteToast(
                     title: pending.record.title,
                     onUndo: {
@@ -212,6 +202,11 @@ struct ContentView: View {
         .animation(.snappy(duration: 0.26), value: store.pendingUndo?.id)
         .sensoryFeedback(.success, trigger: undoTrigger)
         .background(Palette.background.ignoresSafeArea())
+        .background {
+            if #available(iOS 18.0, *), preferHighRefreshRate {
+                HighRefreshRatePreference().allowsHitTesting(false)
+            }
+        }
         .alert("未能保存更改", isPresented: Binding(
             get: { store.saveError != nil },
             set: { if !$0 { store.saveError = nil } }
@@ -353,9 +348,46 @@ struct ContentView: View {
     }
 }
 
+/// 只更新首页的交互状态，避免在松手时重新构建导航栈和影片列表。
+private struct HomeInteraction: ViewModifier {
+    let controller: TicketTransitionController
+
+    func body(content: Content) -> some View {
+        let locked = controller.blocksHomeInteraction
+        content
+            .allowsHitTesting(!locked)
+            .accessibilityHidden(locked)
+            .scrollDisabled(locked)
+    }
+}
+
+/// 系统导航栏独立处理按钮事件。
+private struct HomeToolbarLock: ViewModifier {
+    let controller: TicketTransitionController
+
+    func body(content: Content) -> some View {
+        content.disabled(controller.blocksHomeInteraction)
+    }
+}
+
+/// 只有遮罩跟随拖动变化，首页和导航栏不订阅手势进度。
+private struct HomeDimmer: View {
+    let controller: TicketTransitionController
+
+    var body: some View {
+        Color.black
+            .opacity(controller.backgroundRecession * 0.25)
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.4), value: controller.enterLaunched)
+            .animation(.spring(response: 0.36, dampingFraction: 0.9), value: controller.isClosing)
+    }
+}
+
 // MARK: - 底部独立添加按钮（FAB）
 
 private struct AddRecordFAB: View {
+    @Environment(TicketTransitionController.self) private var ticketTransition
     var diameter: CGFloat = 56
     let onAdd: () -> Void
     let onPickPhoto: () -> Void
@@ -365,6 +397,7 @@ private struct AddRecordFAB: View {
     @State private var tapCount = 0
 
     var body: some View {
+        let hidden = ticketTransition.blocksHomeInteraction
         Button {
             tapCount += 1
             onAdd()
@@ -404,6 +437,9 @@ private struct AddRecordFAB: View {
         .sensoryFeedback(.impact(flexibility: .soft), trigger: tapCount)
         .accessibilityLabel("新增记录")
         .accessibilityHint("长按可直接识票或扫描纸质票")
+        .opacity(hidden ? 0 : 1)
+        .allowsHitTesting(!hidden)
+        .accessibilityHidden(hidden)
     }
 }
 
