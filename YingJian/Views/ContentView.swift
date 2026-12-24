@@ -103,11 +103,11 @@ struct ContentView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .navigationDestination(for: DetailRoute.self) { route in
                     if route.transition == .zoom {
-                        MovieDetailPager(route: route)
+                        MovieDetailPager(route: route, library: store.library)
                             .toolbar(.visible, for: .navigationBar)
                             .zoomDestination(route.sourceID, in: zoom)
                     } else {
-                        MovieDetailPager(route: route)
+                        MovieDetailPager(route: route, library: store.library)
                             .toolbar(.visible, for: .navigationBar)
                     }
                 }

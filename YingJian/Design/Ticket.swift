@@ -77,6 +77,7 @@ struct TicketStub: View {
     private let stubHeight: CGFloat = 100
 
     var body: some View {
+        let paper = TicketShape(stubHeight: stubHeight)
         VStack(alignment: .leading, spacing: 0) {
             details
                 .padding(.horizontal, 22)
@@ -90,13 +91,17 @@ struct TicketStub: View {
                     .padding(.horizontal, 18)
             }
         }
-        .background(TicketShape(stubHeight: stubHeight).fill(Palette.surface))
-        .overlay(TicketShape(stubHeight: stubHeight).stroke(Palette.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.14), radius: 20, y: 10)
+        .background {
+            paper.fill(Palette.surface)
+                .shadow(color: .black.opacity(0.14), radius: 20, y: 10)
+        }
+        .overlay(paper.stroke(Palette.hairline, lineWidth: 1))
     }
 
     private var details: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        let film = record.formatTag
+        let hall = record.hallTag
+        return VStack(alignment: .leading, spacing: 18) {
             HStack(alignment: .firstTextBaseline) {
                 Text(verbatim: "影见 · ADMIT ONE").eyebrow(Palette.accent)
                 Spacer()
@@ -114,13 +119,17 @@ struct TicketStub: View {
             field("日期", RecordDate.full(record.date), mono: true)
             field("影院", record.cinema.isEmpty ? "—" : record.cinema, secondary: record.region)
             HStack(alignment: .top, spacing: 16) {
-                hallField
+                hallField(hall, film: film)
                 field("座位", record.seat.isEmpty ? "—" : record.seat)
             }
             HStack(alignment: .top, spacing: 16) {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("制式").eyebrow()
-                    formatTags
+                    if film.isEmpty {
+                        Text("—").font(.system(size: 15, weight: .medium)).foregroundStyle(Palette.ink)
+                    } else {
+                        FormatTags(film: film, hall: nil, date: record.date, look: .tinted, parts: [.film, .sound])
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 field("票价", formatPrice(record.price, currency: record.currency), mono: true)
@@ -132,30 +141,20 @@ struct TicketStub: View {
     }
 
     /// 影厅：厅名，下面是特效厅的标签（和制式分开：特效厅也可能放普通拷贝）
-    private var hallField: some View {
+    private func hallField(_ hall: SpecialHall?, film: FilmFormat) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("影厅").eyebrow()
-            if !record.hall.isEmpty || record.hallTag == nil {
+            if !record.hall.isEmpty || hall == nil {
                 Text(record.hall.isEmpty ? "—" : record.hall)
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Palette.ink)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if record.hallTag != nil {
-                FormatTags(record: record, look: .tinted, fontSize: 12, parts: [.hall])
+            if let hall {
+                FormatTags(film: film, hall: hall, date: record.date, look: .tinted, parts: [.hall])
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    /// 制式：拷贝的版本和声音格式
-    @ViewBuilder
-    private var formatTags: some View {
-        if record.formatTag.isEmpty {
-            Text("—").font(.system(size: 15, weight: .medium)).foregroundStyle(Palette.ink)
-        } else {
-            FormatTags(record: record, look: .tinted, fontSize: 12, parts: [.film, .sound])
-        }
     }
 
     private var stub: some View {

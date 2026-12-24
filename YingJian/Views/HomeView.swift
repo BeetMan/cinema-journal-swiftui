@@ -188,18 +188,15 @@ struct HomeView: View {
         let match = library.poster(for: record)
         let ordinal = library.ordinal(of: record.id)
         let slot = HomePosterSlot.list(record.id)
-        let wholeHidden = ticketTransition?.hidesWholeTicketCard(for: record.id) ?? false
         return Button {
             openPoster(record, at: slot, source: source, ordinal: ordinal)
         } label: {
             TicketCard(
                 record: record, match: match, ordinal: ordinal, height: ticketHeight,
-                posterHidden: ticketTransition?.hidesHomePoster(at: slot) ?? false
+                controller: ticketTransition
             )
         }
         .buttonStyle(.plain)
-        // 撕票反向播放时仍能点原位置重新打开。
-        .visualEffect { content, _ in content.opacity(wholeHidden ? 0 : 1) }
         .modifier(HomePosterAnchor(controller: ticketTransition, slot: slot, kind: .ticket))
         .zoomSource(source, in: zoom)
         .contextMenu { menu(for: record, in: section) }

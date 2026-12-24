@@ -4,7 +4,6 @@ import MovieTrackerCore
 /// 详情页：左右滑动切换相邻的影片。首页进来是全部记录（新 → 旧），影院页是这家影院的，搜索是结果。
 /// 编辑、删除放在这一层：相邻几页会预先建好，放在每页里工具栏会出现好几个「编辑」
 struct MovieDetailPager: View {
-    let route: DetailRoute
     var overlayController: TicketTransitionController? = nil
     var overlaySafeInsets: EdgeInsets = EdgeInsets()
     var onCurrentChange: ((String) -> Void)? = nil
@@ -17,7 +16,7 @@ struct MovieDetailPager: View {
     @Environment(\.horizontalSizeClass) private var sizeClass
     @State private var current: String?
     /// 进来时定下的顺序：在这里改了日期、影院，页面也不会跳走
-    @State private var frozenIDs: [String]?
+    @State private var ids: [String]
     @State private var editing: MovieRecord?
     @State private var sharing: MovieRecord?
     @State private var screening: Screening?
@@ -26,6 +25,7 @@ struct MovieDetailPager: View {
 
     init(
         route: DetailRoute,
+        library: Library,
         overlayController: TicketTransitionController? = nil,
         overlaySafeInsets: EdgeInsets = EdgeInsets(),
         onCurrentChange: ((String) -> Void)? = nil,
@@ -33,7 +33,6 @@ struct MovieDetailPager: View {
         onOverlayClose: (() -> Void)? = nil,
         onDeleteClose: (() -> Void)? = nil
     ) {
-        self.route = route
         self.overlayController = overlayController
         self.overlaySafeInsets = overlaySafeInsets
         self.onCurrentChange = onCurrentChange
@@ -41,6 +40,7 @@ struct MovieDetailPager: View {
         self.onOverlayClose = onOverlayClose
         self.onDeleteClose = onDeleteClose
         _current = State(initialValue: route.recordID)
+        _ids = State(initialValue: Self.scopeIDs(for: route, in: library))
     }
 
     private var isOverlay: Bool { overlayController != nil }
@@ -50,7 +50,6 @@ struct MovieDetailPager: View {
 
     var body: some View {
         let library = store.library
-        let ids = frozenIDs ?? scopeIDs(library)
         let record = current.flatMap { library.record(id: $0) }
         let topContentInset: CGFloat = isOverlay
             ? (hasTrailingRail ? 44 : overlaySafeInsets.top + TicketTransitionController.overlayTopBarHeight)
@@ -61,17 +60,21 @@ struct MovieDetailPager: View {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 0) {
                     ForEach(ids, id: \.self) { id in
-                        MovieDetailView(
-                            recordID: id,
-                            overlayController: overlayController,
-                            isCurrentPage: id == current,
-                            topContentInset: topContentInset,
-                            leadingSafeInset: leadingSafeInset,
-                            trailingSafeInset: trailingSafeInset,
-                            bottomSafeInset: isOverlay ? overlaySafeInsets.bottom : 0,
-                            onScrollAtTopChange: onScrollAtTopChange
-                        ) { pendingDelete = $0 }
+                        // 只按视口估算页宽，避免预排前面各页的文字。高度由横向滚动容器提供。
+                        Color.clear
                             .containerRelativeFrame(.horizontal)
+                            .overlay {
+                                MovieDetailView(
+                                    recordID: id,
+                                    overlayController: overlayController,
+                                    isCurrentPage: id == current,
+                                    topContentInset: topContentInset,
+                                    leadingSafeInset: leadingSafeInset,
+                                    trailingSafeInset: trailingSafeInset,
+                                    bottomSafeInset: isOverlay ? overlaySafeInsets.bottom : 0,
+                                    onScrollAtTopChange: onScrollAtTopChange
+                                ) { pendingDelete = $0 }
+                            }
                     }
                 }
                 .scrollTargetLayout()
@@ -88,8 +91,16 @@ struct MovieDetailPager: View {
         // 用同步 overlay 叠放导航控件：标准机在顶栏，iPhone Duo 自动归位到右侧侧边栏
         .overlay(alignment: .top) {
             if let overlayController {
-                overlayChrome(ids: ids, record: record, library: library)
-                    .modifier(DetailBarFade(controller: overlayController))
+                Group {
+                    if #available(iOS 26.0, *) {
+                        GlassEffectContainer(spacing: 0) {
+                            overlayChrome(ids: ids, record: record, library: library)
+                        }
+                    } else {
+                        overlayChrome(ids: ids, record: record, library: library)
+                    }
+                }
+                .modifier(DetailBarFade(controller: overlayController))
             }
         }
         // 背景跟着当前这部片平滑过渡，旧图 100% 托底、新图 0 → 1 淡入，中间绝不闪黑
@@ -100,12 +111,13 @@ struct MovieDetailPager: View {
                     path: library.poster(for: record)?.poster,
                     title: record.title
                 )
+                // 首页画布已经铺满屏幕，再扩展安全区会让下拉起手时的背景纹理变高。
+                .ignoresSafeArea(edges: isOverlay ? [] : .all)
             } else {
                 Palette.background.ignoresSafeArea()
             }
         }
         .onAppear {
-            if frozenIDs == nil { frozenIDs = ids }
             if let current { onCurrentChange?(current) }
         }
         .onChange(of: current) { _, value in
@@ -326,7 +338,7 @@ struct MovieDetailPager: View {
         .accessibilityLabel("返回")
     }
 
-    private func scopeIDs(_ library: Library) -> [String] {
+    private static func scopeIDs(for route: DetailRoute, in library: Library) -> [String] {
         let ids: [String] = switch route.scope {
         case .all: library.records.map(\.id)
         case .cinema(let name): library.records(atCinema: name).map(\.id)
@@ -500,12 +512,7 @@ struct MovieDetailView: View {
     private func poster(_ match: PosterMatch?, title: String, width: CGFloat) -> some View {
         PosterArt(path: match?.poster, title: title, size: "w500")
             .frame(width: width, height: (width * 1.5).rounded())
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(.white.opacity(0.1), lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.45), radius: 26, y: 16)
+            .modifier(DetailPosterSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)))
             .modifier(DetailPosterPosition(controller: overlayController, recordID: recordID, isCurrentPage: isCurrentPage))
     }
 
@@ -571,6 +578,7 @@ private struct DetailInfoMotion: ViewModifier {
         let closing = controller?.isClosing == true
         let progress = controller?.drag.progress ?? 0
         content
+            .compositingGroup()
             .opacity(entering || closing ? 0 : 1 - progress)
             .offset(y: entering ? 16 : 0)
             .animation(.easeOut(duration: 0.24).delay(0.15), value: entering)
@@ -719,7 +727,8 @@ private struct CrossfadingBackdrop: View {
             )
             .id(current)
         }
-        .ignoresSafeArea()
+        // 先把背景按完整画布合成，避免外层裁切框逐帧改变虚化纹理的尺寸。
+        .compositingGroup()
         .onChange(of: layer) { _, next in
             cleanupTask?.cancel()
             previous = current
@@ -767,14 +776,15 @@ private struct Backdrop: View {
     let title: String
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var loaded: UIImage?
+    @State private var image: UIImage?
+
+    init(path: String?, title: String) {
+        self.path = path
+        self.title = title
+        _image = State(initialValue: PosterLoader.shared.bestCachedImage(for: path))
+    }
 
     private var url: URL? { path.flatMap { PosterLoader.url($0, size: "w342") } }
-
-    private var image: UIImage? {
-        if let loaded { return loaded }
-        return PosterLoader.shared.bestCachedImage(for: path)
-    }
 
     var body: some View {
         ZStack(alignment: .top) {
@@ -806,16 +816,11 @@ private struct Backdrop: View {
                 )
             )
         }
-        // 整层（含底色 + 虚化海报）缓存为单张不透明 Metal 纹理，过渡期零黑闪、零逐帧模糊重算
+        // 底色和虚化海报一起缓存，翻页时两张完整背景交叉淡入。
         .drawingGroup()
-        .ignoresSafeArea()
         .task(id: url) {
-            guard let url else { return }
-            if let hit = PosterLoader.shared.bestCachedImage(for: path) {
-                loaded = hit
-            } else if let fetched = await PosterLoader.shared.load(url) {
-                withAnimation(.easeOut(duration: 0.3)) { loaded = fetched }
-            }
+            guard image == nil, let url, let fetched = await PosterLoader.shared.load(url) else { return }
+            withAnimation(.easeOut(duration: 0.3)) { image = fetched }
         }
     }
 }

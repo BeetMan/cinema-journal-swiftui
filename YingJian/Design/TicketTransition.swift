@@ -66,14 +66,14 @@ struct HomePosterAnchor: ViewModifier {
 
     func body(content: Content) -> some View {
         if let controller {
-            // 只有海报本身跟随转场显隐，避免每次切换阶段都重新计算整格文字。
-            // 票根的定位范围是整张票，海报由 TicketCard 单独隐藏。
+            // 撕票时隐藏整张票，正常飞回时只由 TicketCard 隐藏左侧封面。
             let hidden = switch kind {
             case .poster: controller.hidesHomePoster(at: slot)
-            case .ticket: false
+            case .ticket: controller.hidesWholeTicketCard(at: slot)
             }
             content
-                .opacity(hidden ? 0 : 1)
+                // 保留原位置的命中区域，飞回途中可以再次点开。
+                .visualEffect { view, _ in view.opacity(hidden ? 0 : 1) }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
                     guard frame.width > 0, frame.height > 0 else { return }
                     controller.register(HeroPosterTarget(slot: slot, owner: owner, frame: frame, kind: kind))
@@ -164,9 +164,9 @@ final class TicketTransitionController {
     }
 
     /// 票根撕开进入阶段隐藏整张票根卡片（由撕票层接管）；退出飞回时保留票纸，仅隐藏封面位
-    func hidesWholeTicketCard(for recordID: String) -> Bool {
+    func hidesWholeTicketCard(at slot: HomePosterSlot) -> Bool {
         guard let session, showsEntryOverlay else { return false }
-        return session.origin.isTicket && session.record.id == recordID
+        return session.origin.isTicket && session.origin.slot == slot
     }
 
     func hidesHomePoster(at slot: HomePosterSlot) -> Bool {
@@ -267,8 +267,8 @@ final class TicketTransitionController {
         guard let id = session?.id, phase == .entering, !enterLaunched else { return }
         refreshRate.scheduleEntry { [weak self] in
             guard let self, self.session?.id == id, self.phase == .entering else { return }
-            // 撕票和海报各自使用视图上的动画曲线，等最后一个动画落定再交给真实海报。
-            withAnimation(nil, completionCriteria: .removed) {
+            // 撕票和海报到位即交接，避免弹簧尾段继续持有整套飞行图层。
+            withAnimation(nil, completionCriteria: .logicallyComplete) {
                 self.enterLaunched = true
             } completion: { [weak self] in
                 guard self?.session?.id == id else { return }
@@ -610,6 +610,7 @@ private struct TicketDetailPresenter: View {
             ZStack(alignment: .topLeading) {
                 MovieDetailPager(
                     route: session.route,
+                    library: store.library,
                     overlayController: controller,
                     overlaySafeInsets: effectiveSafeInsets,
                     onCurrentChange: { currentRecordID = $0 },
@@ -679,7 +680,8 @@ private struct DetailEntryFlight: View {
     let session: TicketTransitionController.Session
 
     var body: some View {
-        if controller.showsEntryOverlay {
+        // 收尾时阶段已重置，旧详情仍可能收到最后一次更新，不能再为它创建撕票层。
+        if controller.showsEntryOverlay, controller.session?.id == session.id {
             HeroEnterOverlay(
                 session: session,
                 launched: controller.enterLaunched && !controller.isClosing,
@@ -770,7 +772,6 @@ private struct DetailCardMotion: ViewModifier {
                     StaticPosterView(image: flight.cachedPoster, title: flight.record.title)
                         .frame(width: flight.posterFrame.width, height: flight.posterFrame.height)
                         .clipped()
-                        .drawingGroup()
                         .transition(PosterLanding(frame: flight.posterFrame, radii: crop.radii))
                 }
             }
@@ -794,6 +795,23 @@ private struct DetailCardMotion: ViewModifier {
     }
 }
 
+/// 飞行和静止时用同一轮廓投影，避免分别为封面、标签和描边计算阴影。
+struct DetailPosterSurface<Outline: InsettableShape>: ViewModifier {
+    let shape: Outline
+    var expanded = true
+    var sourceShadow: Double = 0
+
+    func body(content: Content) -> some View {
+        content
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(.white.opacity(expanded ? 0.1 : 0), lineWidth: 1))
+            .background {
+                shape.fill(Palette.background)
+                    .shadow(color: .black.opacity(expanded ? 0.45 : sourceShadow), radius: 26, y: expanded ? 16 : 5)
+            }
+    }
+}
+
 /// 落位时恢复入口的圆角，票根靠票纸的一侧为直角。
 private struct PosterLanding: Transition {
     let frame: CGRect
@@ -806,9 +824,7 @@ private struct PosterLanding: Transition {
             style: .continuous
         )
         content
-            .clipShape(shape)
-            .overlay(shape.strokeBorder(.white.opacity(arrived ? 0 : 0.1), lineWidth: 1))
-            .shadow(color: .black.opacity(arrived ? 0 : 0.45), radius: 26, y: arrived ? 5 : 16)
+            .modifier(DetailPosterSurface(shape: shape, expanded: !arrived))
             .position(x: frame.midX, y: frame.midY)
     }
 }
@@ -834,7 +850,7 @@ private struct HeroEnterOverlay: View {
             let startScaleY = startRect.height / baseH
             let scaleAvg = max((startScaleX + startScaleY) / 2, 0.01)
 
-            // 固定使用目标尺寸渲染一次纹理，起飞时用纯 GPU scaleEffect + position 驱动，避免逐帧重算布局和阴影模糊
+            // 固定使用目标尺寸，飞行只改变缩放、位置和圆角。
             let startUnscaledRadii = session.origin.cornerRadii.beforeScaling(by: scaleAvg)
             let endRadii = RectangleCornerRadii(topLeading: 14, bottomLeading: 14, bottomTrailing: 14, topTrailing: 14)
             let posterShape = UnevenRoundedRectangle(cornerRadii: launched ? endRadii : startUnscaledRadii, style: .continuous)
@@ -853,7 +869,6 @@ private struct HeroEnterOverlay: View {
                 StaticPosterView(image: session.cachedPoster, title: session.record.title)
                     .frame(width: baseW, height: baseH)
                     .clipped()
-                    .drawingGroup()
                     .overlay(alignment: isTicketTear ? .topLeading : .topTrailing) {
                         if session.record.isUpcoming, case .list = session.origin.slot {
                             Text("待看")
@@ -866,23 +881,15 @@ private struct HeroEnterOverlay: View {
                                 .opacity(launched ? 0 : 1)
                         }
                     }
-                    .clipShape(posterShape)
-                    .overlay(
-                        posterShape.strokeBorder(.white.opacity(launched ? 0.1 : 0), lineWidth: 1)
-                    )
-                    .shadow(
-                        color: .black.opacity(launched ? 0.45 : (isTicketTear ? 0 : 0.16)),
-                        radius: 26,
-                        y: launched ? 16 : 5
-                    )
+                    .modifier(DetailPosterSurface(
+                        shape: posterShape, expanded: launched, sourceShadow: isTicketTear ? 0 : 0.16
+                    ))
                     .scaleEffect(x: launched ? 1 : startScaleX, y: launched ? 1 : startScaleY)
                     .position(
                         x: launched ? endRect.midX : startRect.midX,
                         y: launched ? endRect.midY : startRect.midY
                     )
-                    // 入场中途下拉时，飞行中的海报与详情页共用同一个缩放中心和位移。
-                    .scaleEffect(launched ? controller.drag.scale : 1)
-                    .offset(launched ? controller.drag.offset : .zero)
+                    .modifier(EntryPosterDrag(controller: controller, launched: launched))
                     .animation(session.origin.flightCurve, value: launched)
             }
             .offset(controller.returnOffset)
@@ -949,6 +956,19 @@ private struct HeroEnterOverlay: View {
     }
 }
 
+/// 中途下拉只移动海报，不让撕开的两片票纸跟着手势重新排版。
+private struct EntryPosterDrag: ViewModifier {
+    let controller: TicketTransitionController
+    let launched: Bool
+
+    func body(content: Content) -> some View {
+        let drag = launched ? controller.drag : DismissDrag()
+        content
+            .scaleEffect(drag.scale)
+            .offset(drag.offset)
+    }
+}
+
 /// 飞行中的纯静态海报（避免转场中途异步加载/切换图片导致闪烁）
 private struct StaticPosterView: View {
     let image: UIImage?
@@ -961,6 +981,7 @@ private struct StaticPosterView: View {
                 .scaledToFill()
         } else {
             TypographicPoster(title: title)
+                .drawingGroup()
         }
     }
 }

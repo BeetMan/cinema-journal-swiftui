@@ -32,13 +32,24 @@ struct VerticalPerforation: View {
     }
 }
 
+/// 只有封面订阅落点变化，起手和松手都无需重新排版右边的场次与存根。
+private struct TicketPosterVisibility: ViewModifier {
+    let controller: TicketTransitionController?
+    let recordID: String
+
+    func body(content: Content) -> some View {
+        let hidden = controller?.hidesHomePoster(at: .list(recordID)) == true
+        content.opacity(hidden ? 0 : 1)
+    }
+}
+
 /// 票根卡片（大卡片布局）：左边海报，中间场次，打孔线右边是序号存根
 struct TicketCard: View {
     let record: MovieRecord
     let match: PosterMatch?
     let ordinal: Int?
     var height: CGFloat = 188
-    var posterHidden = false
+    var controller: TicketTransitionController? = nil
 
     var stubWidth: CGFloat { Self.stubWidth(for: height) }
     var posterWidth: CGFloat { Self.posterWidth(for: height) }
@@ -50,7 +61,7 @@ struct TicketCard: View {
     var body: some View {
         HStack(spacing: 0) {
             posterPanel
-                .opacity(posterHidden ? 0 : 1)
+                .modifier(TicketPosterVisibility(controller: controller, recordID: record.id))
             detailsPanel
             stubPanel
         }
