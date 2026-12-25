@@ -418,9 +418,7 @@ struct PosterTile: View {
                     }
                 }
                 .background {
-                    posterShape
-                        .fill(Palette.background)
-                        .shadow(color: .black.opacity(0.16), radius: 10, y: 5)
+                    ShadowPathBackground(cornerRadius: 9, opacity: 0.16, radius: 10, y: 5)
                 }
                 .modifier(HomePosterAnchor(controller: homeTransition, slot: .list(record.id), kind: .poster(radius: 9)))
                 .zoomSource(sourceID, in: zoom)
@@ -450,6 +448,65 @@ struct PosterTile: View {
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
+    }
+}
+
+/// 显式 shadowPath 的硬件阴影背景，零离屏渲染 pass。
+struct ShadowPathBackground: UIViewRepresentable {
+    var cornerRadius: CGFloat
+    var opacity: Float
+    var radius: CGFloat
+    var y: CGFloat
+    var isCapsule: Bool = false
+
+    final class ShadowView: UIView {
+        var cornerRadius: CGFloat = 0
+        var isCapsule = false
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            isUserInteractionEnabled = false
+            isAccessibilityElement = false
+            backgroundColor = .clear
+            clipsToBounds = false
+            layer.masksToBounds = false
+            layer.shadowColor = UIColor.black.cgColor
+        }
+
+        required init?(coder: NSCoder) { nil }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            updatePath()
+        }
+
+        func updatePath() {
+            guard bounds.width > 0, bounds.height > 0 else {
+                layer.shadowPath = nil
+                return
+            }
+            let r = isCapsule ? min(bounds.width, bounds.height) / 2 : cornerRadius
+            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: r).cgPath
+        }
+    }
+
+    func makeUIView(context: Context) -> ShadowView {
+        let view = ShadowView()
+        apply(to: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: ShadowView, context: Context) {
+        apply(to: uiView)
+    }
+
+    private func apply(to view: ShadowView) {
+        view.cornerRadius = cornerRadius
+        view.isCapsule = isCapsule
+        view.layer.shadowOpacity = opacity
+        view.layer.shadowRadius = radius
+        view.layer.shadowOffset = CGSize(width: 0, height: y)
+        view.updatePath()
     }
 }
 

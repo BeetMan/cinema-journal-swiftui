@@ -73,7 +73,7 @@ struct HomePosterAnchor: ViewModifier {
             }
             content
                 // 保留原位置的命中区域，飞回途中可以再次点开。
-                .visualEffect { view, _ in view.opacity(hidden ? 0 : 1) }
+                .opacity(hidden ? 0 : 1)
                 .background {
                     PosterAnchorBridge(controller: controller, slot: slot, owner: owner, kind: kind)
                 }
@@ -372,6 +372,10 @@ final class TicketTransitionController {
             cachedPoster: PosterLoader.shared.bestCachedImage(for: match?.poster)
         )
         syncHiddenSlots()
+        if let path = match?.poster, PosterLoader.shared.cachedBlurredBackdrop(for: path) == nil {
+            let src = session?.cachedPoster
+            Task { _ = await PosterLoader.shared.loadBlurredBackdrop(for: path, source: src) }
+        }
 
         // 兜底：若横向分页器在 120ms 内未上报屏内坐标，仍用预计算坐标启动，绝不卡死
         alignmentFallbackTask = Task { [weak self] in

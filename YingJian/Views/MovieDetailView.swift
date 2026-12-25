@@ -781,8 +781,7 @@ private struct Backdrop: View {
     init(path: String?, title: String) {
         self.path = path
         self.title = title
-        let source = PosterLoader.shared.bestCachedImage(for: path)
-        _blurredImage = State(initialValue: PosterLoader.shared.blurredBackdrop(for: path, source: source))
+        _blurredImage = State(initialValue: PosterLoader.shared.cachedBlurredBackdrop(for: path))
     }
 
     private var url: URL? { path.flatMap { PosterLoader.url($0, size: "w342") } }
@@ -830,11 +829,11 @@ private struct Backdrop: View {
                     .drawingGroup()
             }
         }
-        .task(id: url) {
-            guard blurredImage == nil, let url,
-                  let fetched = await PosterLoader.shared.load(url),
-                  let blurred = PosterLoader.shared.blurredBackdrop(for: path, source: fetched) else { return }
-            withAnimation(.easeOut(duration: 0.3)) { blurredImage = blurred }
+        .task(id: path) {
+            guard blurredImage == nil, let path else { return }
+            let src = PosterLoader.shared.bestCachedImage(for: path)
+            guard let blurred = await PosterLoader.shared.loadBlurredBackdrop(for: path, source: src) else { return }
+            withAnimation(.easeOut(duration: 0.22)) { blurredImage = blurred }
         }
     }
 }

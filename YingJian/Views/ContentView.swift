@@ -418,13 +418,13 @@ private struct AddRecordFAB: View {
                                 endPoint: .bottomTrailing
                             )
                         )
+                        .shadow(color: Palette.accent.opacity(colorScheme == .dark ? 0.38 : 0.32), radius: 14, y: 7)
+                        .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
                 )
                 .overlay(
                     Circle()
                         .strokeBorder(.white.opacity(colorScheme == .dark ? 0.28 : 0.22), lineWidth: 1)
                 )
-                .shadow(color: Palette.accent.opacity(colorScheme == .dark ? 0.38 : 0.32), radius: 14, y: 7)
-                .shadow(color: .black.opacity(0.18), radius: 6, y: 3)
         }
         .buttonStyle(FABPressStyle())
         .contextMenu {

@@ -60,6 +60,7 @@ struct TimeScrubber: View {
         .accessibilityAdjustableAction { direction in
             stepYear(direction == .increment ? 1 : -1)
         }
+        .modifier(TimeScrubberTransitionHide())
     }
 
     /// 列表到底时停在最下面、写最早那一年；否则跟着顶部那一行
@@ -86,9 +87,11 @@ struct TimeScrubber: View {
         .padding(.horizontal, dragging ? 0 : 11)
         .frame(minWidth: handleHeight, minHeight: handleHeight, maxHeight: handleHeight)
         .foregroundStyle(dragging ? Color.black.opacity(0.85) : Palette.ink)
-        .background(dragging ? AnyShapeStyle(Palette.amber) : AnyShapeStyle(.regularMaterial), in: Capsule())
+        .background(dragging ? Palette.amber : Palette.surface.opacity(0.95), in: Capsule())
         .overlay(Capsule().strokeBorder(Palette.hairline, lineWidth: dragging ? 0 : 1))
-        .shadow(color: .black.opacity(0.2), radius: 8, y: 3)
+        .background {
+            ShadowPathBackground(cornerRadius: 0, opacity: 0.18, radius: 8, y: 3, isCapsule: true)
+        }
         // 手指比标签粗：四周多留一圈也算按到
         .contentShape(Capsule().inset(by: -10))
         .padding(.trailing, 8)
@@ -185,5 +188,17 @@ struct TimeScrubber: View {
             guard !Task.isCancelled, dragPosition == nil else { return }
             withAnimation(.easeIn(duration: 0.35)) { shown = false }
         }
+    }
+}
+
+/// 打开详情期间立即隐藏时间轴，避免浮标在详情背后继续占用合成与离屏资源。
+private struct TimeScrubberTransitionHide: ViewModifier {
+    @Environment(TicketTransitionController.self) private var transition: TicketTransitionController?
+
+    func body(content: Content) -> some View {
+        let hidden = transition?.isActive == true
+        content
+            .opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
     }
 }

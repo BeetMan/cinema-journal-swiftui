@@ -25,26 +25,40 @@ final class PosterLoader: @unchecked Sendable {
         backdropCache.countLimit = 48
     }
 
-    /// 预模糊低分辨率背景缓存（宽 48px），避免详情页每次打开都对大图跑实时模糊与离屏 mask。
-    func blurredBackdrop(for path: String?, source: UIImage?) -> UIImage? {
+    /// 仅做 O(1) 内存缓存查询，绝不在主线程同步调用 CIContext。
+    func cachedBlurredBackdrop(for path: String?) -> UIImage? {
         guard let path else { return nil }
-        if let hit = backdropCache.object(forKey: path as NSString) { return hit }
-        guard let cg = (source ?? bestCachedImage(for: path))?.cgImage,
-              cg.width > 0, cg.height > 0 else { return nil }
-        let targetW: CGFloat = 48
-        let targetH = max(48, (targetW * CGFloat(cg.height) / CGFloat(cg.width)).rounded())
-        let scaleX = targetW / CGFloat(cg.width)
-        let scaleY = targetH / CGFloat(cg.height)
-        let extent = CGRect(x: 0, y: 0, width: targetW, height: targetH)
-        let blurred = CIImage(cgImage: cg)
-            .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
-            .clampedToExtent()
-            .applyingGaussianBlur(sigma: 7.5)
-            .cropped(to: extent)
-        guard let out = ciContext.createCGImage(blurred, from: extent) else { return nil }
-        let image = UIImage(cgImage: out)
-        backdropCache.setObject(image, forKey: path as NSString)
-        return image
+        return backdropCache.object(forKey: path as NSString)
+    }
+
+    /// 后台线程生成并缓存 48px 预模糊背景，避免打开详情页时阻塞主线程。
+    func loadBlurredBackdrop(for path: String?, source: UIImage?) async -> UIImage? {
+        guard let path else { return nil }
+        if let hit = cachedBlurredBackdrop(for: path) { return hit }
+        var base = source ?? bestCachedImage(for: path)
+        if base == nil, let url = Self.url(path, size: "w342") {
+            base = await load(url)
+        }
+        guard let cg = base?.cgImage, cg.width > 0, cg.height > 0 else { return nil }
+        let context = ciContext
+        let result = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+            let targetW: CGFloat = 48
+            let targetH = max(48, (targetW * CGFloat(cg.height) / CGFloat(cg.width)).rounded())
+            let scaleX = targetW / CGFloat(cg.width)
+            let scaleY = targetH / CGFloat(cg.height)
+            let extent = CGRect(x: 0, y: 0, width: targetW, height: targetH)
+            let blurred = CIImage(cgImage: cg)
+                .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+                .clampedToExtent()
+                .applyingGaussianBlur(sigma: 7.5)
+                .cropped(to: extent)
+            guard let out = context.createCGImage(blurred, from: extent) else { return nil }
+            return UIImage(cgImage: out)
+        }.value
+        if let result {
+            backdropCache.setObject(result, forKey: path as NSString)
+        }
+        return result
     }
 
     static func url(_ path: String, size: String) -> URL? {
