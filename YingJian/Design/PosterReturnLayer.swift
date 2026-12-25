@@ -92,6 +92,7 @@ extension PosterReturnLayer {
         private var imageLayer: CALayer?
         private var maskLayer: CAShapeLayer?
         private var borderLayer: CAShapeLayer?
+        private var usesMask = false
         private var delegates: Set<AnimationDelegate> = []
         private var model: Model?
         private var flightActive = false
@@ -116,6 +117,8 @@ extension PosterReturnLayer {
             var flightPosition: CGPoint
             var flightBounds: CGRect
             var imageBounds: CGRect
+            var imageCornerRadius: CGFloat
+            var imageBorderColor: CGColor?
             var borderBounds: CGRect
             var maskPath: CGPath?
             var borderPath: CGPath?
@@ -137,7 +140,9 @@ extension PosterReturnLayer {
             self.sessionID = representable.sessionID
             self.onComplete = representable.onComplete
             self.view = view
-            buildLayerTree(in: view)
+            usesMask = Self.uniformRadius(of: representable.startRadii) == nil
+                || Self.uniformRadius(of: representable.endRadii) == nil
+            buildLayerTree(in: view, usesMask: usesMask)
             applyInitial(representable: representable, in: view)
             startFlight(representable: representable, fromCaptured: nil, duration: representable.duration)
         }
@@ -170,6 +175,7 @@ extension PosterReturnLayer {
             imageLayer = nil
             maskLayer = nil
             borderLayer = nil
+            usesMask = false
             delegates.removeAll()
             model = nil
             flightActive = false
@@ -180,7 +186,7 @@ extension PosterReturnLayer {
 
         // MARK: - 图层树
 
-        private func buildLayerTree(in view: ContainerView) {
+        private func buildLayerTree(in view: ContainerView, usesMask: Bool) {
             let offset = CALayer()
             offset.name = "posterReturn.offset"
             offset.anchorPoint = .zero
@@ -196,41 +202,63 @@ extension PosterReturnLayer {
             image.anchorPoint = .zero
             image.position = .zero
             image.contentsGravity = .resizeAspectFill
+            image.cornerCurve = .continuous
             image.masksToBounds = true
             image.backgroundColor = Self.backgroundCGColor(for: view.traitCollection)
 
-            let mask = CAShapeLayer()
-            mask.name = "posterReturn.mask"
-            mask.anchorPoint = .zero
-            mask.position = .zero
-            image.mask = mask
-
-            let border = CAShapeLayer()
-            border.name = "posterReturn.border"
-            border.anchorPoint = .zero
-            border.position = .zero
-            border.fillColor = nil
-            border.lineWidth = 1
-            border.strokeColor = UIColor.white.withAlphaComponent(0.1).cgColor
-
             flight.addSublayer(image)
-            flight.addSublayer(border)
             offset.addSublayer(flight)
             view.layer.addSublayer(offset)
 
             offsetLayer = offset
             flightLayer = flight
             imageLayer = image
-            maskLayer = mask
-            borderLayer = border
+            configureMaskLayers(usesMask: usesMask)
+        }
+
+        private func configureMaskLayers(usesMask: Bool) {
+            guard let flight = flightLayer, let image = imageLayer else { return }
+            self.usesMask = usesMask
+            if usesMask {
+                let mask = maskLayer ?? {
+                    let layer = CAShapeLayer()
+                    layer.name = "posterReturn.mask"
+                    layer.anchorPoint = .zero
+                    layer.position = .zero
+                    return layer
+                }()
+                let border = borderLayer ?? {
+                    let layer = CAShapeLayer()
+                    layer.name = "posterReturn.border"
+                    layer.anchorPoint = .zero
+                    layer.position = .zero
+                    layer.fillColor = nil
+                    layer.lineWidth = 1
+                    layer.strokeColor = UIColor.white.withAlphaComponent(0.1).cgColor
+                    return layer
+                }()
+                image.mask = mask
+                image.cornerRadius = 0
+                image.borderWidth = 0
+                image.borderColor = nil
+                if border.superlayer !== flight {
+                    flight.addSublayer(border)
+                }
+                maskLayer = mask
+                borderLayer = border
+            } else {
+                image.mask = nil
+                borderLayer?.removeFromSuperlayer()
+                maskLayer = nil
+                borderLayer = nil
+                image.borderWidth = 1
+            }
         }
 
         private func applyInitial(representable: PosterReturnLayer, in view: ContainerView) {
             guard let offset = offsetLayer,
                   let flight = flightLayer,
-                  let image = imageLayer,
-                  let mask = maskLayer,
-                  let border = borderLayer else { return }
+                  let image = imageLayer else { return }
 
             let start = representable.startRect
             let startBounds = CGRect(origin: .zero, size: start.size)
@@ -245,10 +273,20 @@ extension PosterReturnLayer {
             flight.bounds = startBounds
             flight.position = CGPoint(x: start.midX, y: start.midY)
             image.bounds = startBounds
-            mask.path = startPath
-            border.bounds = startBounds
-            border.path = startPath
-            border.opacity = 1
+            if usesMask, let mask = maskLayer, let border = borderLayer {
+                image.cornerRadius = 0
+                image.borderWidth = 0
+                image.borderColor = nil
+                mask.path = startPath
+                border.bounds = startBounds
+                border.path = startPath
+                border.opacity = 1
+            } else {
+                let startUniform = Self.uniformRadius(of: representable.startRadii) ?? 0
+                image.cornerRadius = Self.clamp(startUniform, in: startBounds)
+                image.borderWidth = 1
+                image.borderColor = UIColor.white.withAlphaComponent(0.1).cgColor
+            }
             flight.shadowColor = UIColor.black.cgColor
             flight.shadowOpacity = 0.45
             flight.shadowRadius = 26
@@ -259,21 +297,25 @@ extension PosterReturnLayer {
 
         private func captureState() -> CapturedState? {
             guard let flight = flightLayer,
-                  let image = imageLayer,
-                  let mask = maskLayer,
-                  let border = borderLayer else { return nil }
+                  let image = imageLayer else { return nil }
+            let imagePresentation = image.presentation()
+            let maskPresentation = maskLayer?.presentation()
+            let borderPresentation = borderLayer?.presentation()
+            let flightPresentation = flight.presentation()
             return CapturedState(
-                flightPosition: flight.presentation()?.position ?? flight.position,
-                flightBounds: flight.presentation()?.bounds ?? flight.bounds,
-                imageBounds: image.presentation()?.bounds ?? image.bounds,
-                borderBounds: border.presentation()?.bounds ?? border.bounds,
-                maskPath: mask.presentation()?.path ?? mask.path,
-                borderPath: border.presentation()?.path ?? border.path,
-                borderOpacity: border.presentation()?.opacity ?? border.opacity,
-                shadowPath: flight.presentation()?.shadowPath ?? flight.shadowPath,
-                shadowOpacity: flight.presentation()?.shadowOpacity ?? flight.shadowOpacity,
-                shadowRadius: flight.presentation()?.shadowRadius ?? flight.shadowRadius,
-                shadowOffset: flight.presentation()?.shadowOffset ?? flight.shadowOffset
+                flightPosition: flightPresentation?.position ?? flight.position,
+                flightBounds: flightPresentation?.bounds ?? flight.bounds,
+                imageBounds: imagePresentation?.bounds ?? image.bounds,
+                imageCornerRadius: imagePresentation?.cornerRadius ?? image.cornerRadius,
+                imageBorderColor: imagePresentation?.borderColor ?? image.borderColor,
+                borderBounds: borderPresentation?.bounds ?? borderLayer?.bounds ?? .zero,
+                maskPath: maskPresentation?.path ?? maskLayer?.path,
+                borderPath: borderPresentation?.path ?? borderLayer?.path,
+                borderOpacity: borderPresentation?.opacity ?? borderLayer?.opacity ?? 0,
+                shadowPath: flightPresentation?.shadowPath ?? flight.shadowPath,
+                shadowOpacity: flightPresentation?.shadowOpacity ?? flight.shadowOpacity,
+                shadowRadius: flightPresentation?.shadowRadius ?? flight.shadowRadius,
+                shadowOffset: flightPresentation?.shadowOffset ?? flight.shadowOffset
             )
         }
 
@@ -285,27 +327,37 @@ extension PosterReturnLayer {
             duration requestedDuration: TimeInterval
         ) {
             guard let flight = flightLayer,
-                  let image = imageLayer,
-                  let mask = maskLayer,
-                  let border = borderLayer else { return }
+                  let image = imageLayer else { return }
 
             let end = representable.endRect
             let endBounds = CGRect(origin: .zero, size: end.size)
             let endPath = Self.roundedPath(bounds: endBounds, radii: representable.endRadii)
+            let endUniform = Self.uniformRadius(of: representable.endRadii)
 
             // 先捕获写模型终值前的可见状态（presentation 优先，模型层兜底），作为动画起点。
             guard let from = fromCaptured ?? captureState() else { return }
 
             // 1) 模型层先写入最终值（禁隐式动画），再从当前可见状态接续显式动画。
+            let endRadius = endUniform.map { Self.clamp($0, in: endBounds) } ?? 0
+            let endBorderColor = UIColor.white.withAlphaComponent(0).cgColor
             CATransaction.begin()
             CATransaction.setDisableActions(true)
             flight.position = CGPoint(x: end.midX, y: end.midY)
             flight.bounds = endBounds
             image.bounds = endBounds
-            border.bounds = endBounds
-            mask.path = endPath
-            border.path = endPath
-            border.opacity = 0
+            if usesMask, let mask = maskLayer, let border = borderLayer {
+                image.cornerRadius = 0
+                image.borderWidth = 0
+                image.borderColor = nil
+                mask.path = endPath
+                border.bounds = endBounds
+                border.path = endPath
+                border.opacity = 0
+            } else {
+                image.cornerRadius = endRadius
+                image.borderWidth = 1
+                image.borderColor = endBorderColor
+            }
             flight.shadowPath = endPath
             flight.shadowOpacity = Float(representable.endShadowOpacity)
             flight.shadowRadius = representable.endShadowRadius
@@ -342,32 +394,75 @@ extension PosterReturnLayer {
                 to: NSValue(cgRect: endBounds),
                 duration: duration, timing: timing, range: range, delegate: delegate
             )
-            addAnimation(
-                border, key: "borderBounds", keyPath: "bounds",
-                from: NSValue(cgRect: from.borderBounds),
-                to: NSValue(cgRect: endBounds),
-                duration: duration, timing: timing, range: range, delegate: delegate
-            )
-            // 圆角遮罩路径（四角独立半径插值）
-            addAnimation(
-                mask, key: "maskPath", keyPath: "path",
-                from: from.maskPath,
-                to: endPath,
-                duration: duration, timing: timing, range: range, delegate: delegate
-            )
-            // 描边路径与透明度过渡
-            addAnimation(
-                border, key: "borderPath", keyPath: "path",
-                from: from.borderPath,
-                to: endPath,
-                duration: duration, timing: timing, range: range, delegate: delegate
-            )
-            addAnimation(
-                border, key: "borderOpacity", keyPath: "opacity",
-                from: NSNumber(value: from.borderOpacity),
-                to: NSNumber(value: 0),
-                duration: duration, timing: timing, range: range, delegate: delegate
-            )
+            if usesMask, let mask = maskLayer, let border = borderLayer {
+                let fallbackRadii = RectangleCornerRadii(
+                    topLeading: from.imageCornerRadius,
+                    bottomLeading: from.imageCornerRadius,
+                    bottomTrailing: from.imageCornerRadius,
+                    topTrailing: from.imageCornerRadius
+                )
+                let fromMaskPath = from.maskPath ?? Self.roundedPath(bounds: from.imageBounds, radii: fallbackRadii)
+                let fromBorderPath = from.borderPath ?? fromMaskPath
+                let fromBorderBounds = from.borderBounds.isEmpty ? from.imageBounds : from.borderBounds
+                let fromBorderOpacity: Float
+                if from.maskPath != nil {
+                    fromBorderOpacity = from.borderOpacity
+                } else if let color = from.imageBorderColor {
+                    fromBorderOpacity = Float(min(1, max(0, color.alpha / 0.1)))
+                } else {
+                    fromBorderOpacity = 0
+                }
+                addAnimation(
+                    border, key: "borderBounds", keyPath: "bounds",
+                    from: NSValue(cgRect: fromBorderBounds),
+                    to: NSValue(cgRect: endBounds),
+                    duration: duration, timing: timing, range: range, delegate: delegate
+                )
+                // 圆角遮罩路径（四角独立半径插值）
+                addAnimation(
+                    mask, key: "maskPath", keyPath: "path",
+                    from: fromMaskPath,
+                    to: endPath,
+                    duration: duration, timing: timing, range: range, delegate: delegate
+                )
+                // 描边路径与透明度过渡
+                addAnimation(
+                    border, key: "borderPath", keyPath: "path",
+                    from: fromBorderPath,
+                    to: endPath,
+                    duration: duration, timing: timing, range: range, delegate: delegate
+                )
+                addAnimation(
+                    border, key: "borderOpacity", keyPath: "opacity",
+                    from: NSNumber(value: fromBorderOpacity),
+                    to: NSNumber(value: 0),
+                    duration: duration, timing: timing, range: range, delegate: delegate
+                )
+            } else {
+                // 对称圆角快路径：原生连续圆角与边框动画，避免 CAShapeLayer mask 离屏 pass。
+                let fromRadius = from.maskPath != nil
+                    ? endRadius
+                    : from.imageCornerRadius
+                let fromBorderColor: CGColor
+                if let color = from.imageBorderColor {
+                    fromBorderColor = color
+                } else {
+                    let alpha = CGFloat(min(1, max(0, from.borderOpacity))) * 0.1
+                    fromBorderColor = UIColor.white.withAlphaComponent(alpha).cgColor
+                }
+                addAnimation(
+                    image, key: "cornerRadius", keyPath: "cornerRadius",
+                    from: NSNumber(value: Double(fromRadius)),
+                    to: NSNumber(value: Double(endRadius)),
+                    duration: duration, timing: timing, range: range, delegate: delegate
+                )
+                addAnimation(
+                    image, key: "borderColor", keyPath: "borderColor",
+                    from: fromBorderColor,
+                    to: endBorderColor,
+                    duration: duration, timing: timing, range: range, delegate: delegate
+                )
+            }
             // 阴影路径与参数过渡到入口阴影
             addAnimation(
                 flight, key: "shadowPath", keyPath: "shadowPath",
@@ -447,6 +542,14 @@ extension PosterReturnLayer {
             let elapsed = CACurrentMediaTime() - flightStartMediaTime
             let remaining = max(0.05, flightDuration - elapsed)
             removeAllAnimations()
+            let nextUsesMask = Self.uniformRadius(of: representable.endRadii) == nil
+                || (Self.uniformRadius(of: representable.startRadii) == nil && usesMask)
+            if nextUsesMask != usesMask {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                configureMaskLayers(usesMask: nextUsesMask)
+                CATransaction.commit()
+            }
             startFlight(representable: representable, fromCaptured: captured, duration: remaining)
         }
 
@@ -504,6 +607,17 @@ extension PosterReturnLayer {
         private static func backgroundCGColor(for traits: UITraitCollection) -> CGColor {
             let color = traits.userInterfaceStyle == .dark ? UIColor(hex: 0x0D0C0B) : UIColor(hex: 0xF3EEE5)
             return color.cgColor
+        }
+
+        /// 四角圆角一致时返回统一半径（误差 < 0.01pt），用于走原生 cornerRadius 无 mask 快路径。
+        fileprivate static func uniformRadius(of radii: RectangleCornerRadii) -> CGFloat? {
+            let base = radii.topLeading
+            if abs(radii.topTrailing - base) < 0.01,
+               abs(radii.bottomLeading - base) < 0.01,
+               abs(radii.bottomTrailing - base) < 0.01 {
+                return base
+            }
+            return nil
         }
 
         /// 四角独立半径的圆角路径：固定拓扑（move + 4×(line + curve) + close），
