@@ -860,13 +860,14 @@ private struct DetailCardMotion: ViewModifier {
             .coordinateSpace(name: TicketTransitionController.Space.page)
             .clipShape(crop)
             .background {
-                // 收回/反向阶段 lifted 为 0，阴影完全透明，跳过阴影修饰以省掉一次离屏 passes。
-                if lifted > 0 {
-                    crop.fill(Palette.background)
-                        .shadow(color: .black.opacity(lifted * 0.3), radius: 24, y: 12)
-                } else {
-                    crop.fill(Palette.background)
-                }
+                // 保持单一视图身份，避免松手帧分支切换重建背景或打断 DetailCrop 插值；
+                // lifted 为 0 时将阴影半径/偏移归零，避免无效离屏模糊。
+                crop.fill(Palette.background)
+                    .shadow(
+                        color: .black.opacity(lifted * 0.3),
+                        radius: lifted > 0 ? 24 : 0,
+                        y: lifted > 0 ? 12 : 0
+                    )
             }
             .overlay {
                 if let flight, flight.cachedPoster == nil {
