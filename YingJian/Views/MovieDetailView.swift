@@ -556,8 +556,10 @@ private struct DetailPosterPosition: ViewModifier {
 
     func body(content: Content) -> some View {
         if let controller {
+            let hidden = controller.hidesDetailPoster(for: recordID)
             content
-                .opacity(controller.hidesDetailPoster(for: recordID) ? 0 : 1)
+                .opacity(hidden ? 0 : 1)
+                .animation(nil, value: hidden)
                 .onGeometryChange(for: CGRect?.self) { [isCurrentPage] geo in
                     isCurrentPage ? geo.frame(in: .named(TicketTransitionController.Space.page)) : nil
                 } action: { frame in
