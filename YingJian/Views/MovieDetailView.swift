@@ -512,7 +512,10 @@ struct MovieDetailView: View {
     private func poster(_ match: PosterMatch?, title: String, width: CGFloat) -> some View {
         PosterArt(path: match?.poster, title: title, size: "w500")
             .frame(width: width, height: (width * 1.5).rounded())
-            .modifier(DetailPosterSurface(shape: RoundedRectangle(cornerRadius: 14, style: .continuous)))
+            .modifier(DetailPosterSurface(
+                shape: RoundedRectangle(cornerRadius: 14, style: .continuous),
+                uniformShadowRadius: 14
+            ))
             .modifier(DetailPosterPosition(controller: overlayController, recordID: recordID, isCurrentPage: isCurrentPage))
     }
 

@@ -91,27 +91,46 @@ private struct PosterAnchorBridge: UIViewRepresentable {
     let owner: Namespace.ID
     let kind: HeroPosterTarget.Kind
 
+    final class AnchorView: UIView {
+        var onAttachToWindow: (() -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                onAttachToWindow?()
+            }
+        }
+    }
+
     @MainActor
     final class Coordinator {
         weak var controller: TicketTransitionController?
+        weak var view: AnchorView?
         var slot: HomePosterSlot?
         var owner: Namespace.ID?
 
-        func sync(controller: TicketTransitionController, slot: HomePosterSlot, owner: Namespace.ID, kind: HeroPosterTarget.Kind, view: UIView) {
+        func sync(controller: TicketTransitionController, slot: HomePosterSlot, owner: Namespace.ID, kind: HeroPosterTarget.Kind, view: AnchorView) {
             if let oldSlot = self.slot, let oldOwner = self.owner,
-               (oldSlot != slot || oldOwner != owner || self.controller !== controller) {
-                self.controller?.unregisterHomeAnchor(at: oldSlot, owner: oldOwner)
+               (oldSlot != slot || oldOwner != owner || self.controller !== controller || self.view !== view) {
+                self.controller?.unregisterHomeAnchor(at: oldSlot, owner: oldOwner, view: self.view)
             }
             self.controller = controller
+            self.view = view
             self.slot = slot
             self.owner = owner
+            view.onAttachToWindow = { [weak controller, weak view] in
+                guard let controller, let view else { return }
+                controller.registerHomeAnchor(slot: slot, owner: owner, kind: kind, view: view)
+            }
             controller.registerHomeAnchor(slot: slot, owner: owner, kind: kind, view: view)
         }
 
         func unregister() {
             if let slot, let owner {
-                controller?.unregisterHomeAnchor(at: slot, owner: owner)
+                controller?.unregisterHomeAnchor(at: slot, owner: owner, view: view)
             }
+            view?.onAttachToWindow = nil
+            view = nil
             slot = nil
             owner = nil
         }
@@ -119,8 +138,8 @@ private struct PosterAnchorBridge: UIViewRepresentable {
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
-    func makeUIView(context: Context) -> UIView {
-        let view = UIView()
+    func makeUIView(context: Context) -> AnchorView {
+        let view = AnchorView()
         view.isUserInteractionEnabled = false
         view.backgroundColor = .clear
         view.isAccessibilityElement = false
@@ -128,11 +147,11 @@ private struct PosterAnchorBridge: UIViewRepresentable {
         return view
     }
 
-    func updateUIView(_ uiView: UIView, context: Context) {
+    func updateUIView(_ uiView: AnchorView, context: Context) {
         context.coordinator.sync(controller: controller, slot: slot, owner: owner, kind: kind, view: uiView)
     }
 
-    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+    static func dismantleUIView(_ uiView: AnchorView, coordinator: Coordinator) {
         coordinator.unregister()
     }
 }
@@ -297,8 +316,9 @@ final class TicketTransitionController {
         homeAnchors[slot] = HomeAnchorEntry(owner: owner, kind: kind, view: view)
     }
 
-    fileprivate func unregisterHomeAnchor(at slot: HomePosterSlot, owner: Namespace.ID) {
-        guard homeAnchors[slot]?.owner == owner else { return }
+    fileprivate func unregisterHomeAnchor(at slot: HomePosterSlot, owner: Namespace.ID, view: UIView?) {
+        guard let entry = homeAnchors[slot], entry.owner == owner else { return }
+        if let view, let current = entry.view, current !== view { return }
         homeAnchors.removeValue(forKey: slot)
         if isClosing, hidesHomePoster(at: slot) { dismissImmediately() }
     }
@@ -1084,14 +1104,25 @@ struct DetailPosterSurface<Outline: InsettableShape>: ViewModifier {
     let shape: Outline
     var expanded = true
     var sourceShadow: Double = 0
+    var uniformShadowRadius: CGFloat? = nil
 
     func body(content: Content) -> some View {
         content
             .clipShape(shape)
             .overlay(shape.strokeBorder(.white.opacity(expanded ? 0.1 : 0), lineWidth: 1))
             .background {
-                shape.fill(Palette.background)
-                    .shadow(color: .black.opacity(expanded ? 0.45 : sourceShadow), radius: 26, y: expanded ? 16 : 5)
+                if let r = uniformShadowRadius {
+                    ShadowPathBackground(
+                        cornerRadius: r,
+                        opacity: Float(expanded ? 0.45 : sourceShadow),
+                        radius: 26,
+                        y: expanded ? 16 : 5
+                    )
+                    shape.fill(Palette.background)
+                } else {
+                    shape.fill(Palette.background)
+                        .shadow(color: .black.opacity(expanded ? 0.45 : sourceShadow), radius: 26, y: expanded ? 16 : 5)
+                }
             }
     }
 }
@@ -1204,7 +1235,9 @@ private struct HeroEnterOverlay: View {
         .clipShape(bodyShape)
         .overlay(bodyShape.stroke(Palette.hairline, lineWidth: 1))
         .drawingGroup()
-        .shadow(color: .black.opacity(0.12), radius: 14, y: 7)
+        .background {
+            ShadowPathBackground(cornerRadius: 16, opacity: 0.12, radius: 14, y: 7)
+        }
         .rotationEffect(.degrees(launched ? -2.8 : 0), anchor: .bottomLeading)
         .offset(x: launched ? -18 : 0, y: launched ? 8 : 0)
         .opacity(launched ? 0 : 1)
@@ -1218,7 +1251,15 @@ private struct HeroEnterOverlay: View {
             .clipShape(stubShape)
             .overlay(stubShape.stroke(Palette.hairline, lineWidth: 1))
             .drawingGroup()
-            .shadow(color: .black.opacity(0.12), radius: 14, x: launched ? 4 : 0, y: launched ? 10 : 7)
+            .background {
+                ShadowPathBackground(
+                    cornerRadius: 16,
+                    opacity: 0.12,
+                    radius: 14,
+                    x: launched ? 4 : 0,
+                    y: launched ? 10 : 7
+                )
+            }
             .rotation3DEffect(
                 .degrees(launched ? -18 : 0),
                 axis: (x: 0.15, y: 1, z: 0),

@@ -12,6 +12,134 @@ struct Screening: Identifiable {
     var shuffled = false
 }
 
+/// 连续物理弹簧驱动的 Cover Flow 舞台位置（支持高速连滑与飞行途中重抓）
+@MainActor
+@Observable
+private final class CoverFlowSpring {
+    private(set) var position: CGFloat
+    private(set) var isAnimating = false
+
+    @ObservationIgnored private var velocity: CGFloat = 0
+    @ObservationIgnored private var target: CGFloat
+    @ObservationIgnored private var stiffness: CGFloat = 180
+    @ObservationIgnored private var damping: CGFloat = 24
+    @ObservationIgnored private var lastTimestamp: CFTimeInterval = 0
+    @ObservationIgnored private var link: CADisplayLink?
+
+    private final class DisplayLinkProxy: NSObject {
+        weak var owner: CoverFlowSpring?
+
+        init(owner: CoverFlowSpring) {
+            self.owner = owner
+        }
+
+        @objc func tick(_ link: CADisplayLink) {
+            MainActor.assumeIsolated {
+                owner?.tick(link)
+            }
+        }
+    }
+
+    init(initial: CGFloat) {
+        self.position = initial
+        self.target = initial
+    }
+
+    func snap(to value: CGFloat) {
+        stop()
+        position = value
+        target = value
+        velocity = 0
+    }
+
+    func drag(to value: CGFloat) {
+        stop()
+        position = value
+        target = value
+        velocity = 0
+    }
+
+    func animate(
+        to newTarget: CGFloat,
+        initialVelocity: CGFloat = 0,
+        response: CGFloat = 0.46,
+        dampingFraction: CGFloat = 0.88,
+        highRefreshEnabled: Bool,
+        maxFPS: Int
+    ) {
+        let omega = 2 * .pi / max(response, 0.12)
+        stiffness = omega * omega
+        damping = 2 * dampingFraction * omega
+        target = newTarget
+
+        if initialVelocity != 0 {
+            velocity = min(max(initialVelocity, -20), 20)
+        } else if !isAnimating {
+            velocity = 0
+        }
+
+        if abs(position - target) < 0.001 && abs(velocity) < 0.01 {
+            snap(to: newTarget)
+            return
+        }
+
+        let range: CAFrameRateRange
+        if highRefreshEnabled && maxFPS > 60 {
+            let fps = Float(maxFPS)
+            range = CAFrameRateRange(minimum: fps, maximum: fps, preferred: fps)
+        } else {
+            range = .default
+        }
+
+        if let link {
+            if link.preferredFrameRateRange != range {
+                link.preferredFrameRateRange = range
+            }
+            if link.isPaused {
+                lastTimestamp = 0
+                link.isPaused = false
+            }
+        } else {
+            let newLink = CADisplayLink(target: DisplayLinkProxy(owner: self), selector: #selector(DisplayLinkProxy.tick(_:)))
+            newLink.preferredFrameRateRange = range
+            newLink.add(to: .main, forMode: .common)
+            link = newLink
+            lastTimestamp = 0
+        }
+        isAnimating = true
+    }
+
+    private func tick(_ link: CADisplayLink) {
+        let dt: CGFloat
+        if lastTimestamp == 0 {
+            dt = 1.0 / 60.0
+        } else {
+            dt = CGFloat(min(max(link.timestamp - lastTimestamp, 1.0 / 240.0), 1.0 / 30.0))
+        }
+        lastTimestamp = link.timestamp
+
+        let subDt = dt * 0.5
+        for _ in 0..<2 {
+            let accel = -stiffness * (position - target) - damping * velocity
+            velocity += accel * subDt
+            position += velocity * subDt
+        }
+
+        if abs(position - target) < 0.0015 && abs(velocity) < 0.015 {
+            position = target
+            velocity = 0
+            stop()
+        }
+    }
+
+    func stop() {
+        link?.invalidate()
+        link = nil
+        lastTimestamp = 0
+        isAnimating = false
+    }
+}
+
 /// 放映模式（3D Cover Flow）：全屏暗场剧场舞台，中央海报正面聚焦、两侧 3D 透视排开并带地板倒影；
 /// 支持跟手连续拖拽、点击侧翼海报滑入中央、点击中央海报 3D 翻面看完整票根，以及底部快拖进度条与自动播放。
 struct ScreeningView: View {
@@ -29,11 +157,15 @@ struct ScreeningView: View {
     @State private var controlsVisible = true
     @State private var controlsToken = 0
     @State private var isFlipped = false
-    /// 跟手水平拖拽的连续索引偏移（单位：张）
-    @State private var dragDelta: CGFloat = 0
+    /// 连续 Cover Flow 物理位置弹簧
+    @State private var spring: CoverFlowSpring
+    @State private var dragStartPosition: CGFloat? = nil
     @State private var isDragging = false
+    @GestureState private var gestureActive = false
     /// 底部进度条快拖时的连续位置（非 nil 时接管舞台位置）
     @State private var scrubPosition: CGFloat? = nil
+    @State private var wrapToken = 0
+    @State private var prefetchTask: Task<Void, Never>? = nil
     @State private var safeAreaInsets = EdgeInsets()
     @FocusState private var focused: Bool
 
@@ -61,28 +193,30 @@ struct ScreeningView: View {
         let records = screening.records
         let start = screening.start.flatMap { records.indices.contains($0) ? $0 : nil }
             ?? (screening.shuffled ? records.indices.randomElement() ?? 0 : 0)
+        let initialIndex: Int
         if screening.shuffled, !records.isEmpty {
             var rest = records
             let first = rest.remove(at: start)
             _order = State(initialValue: [first] + rest.shuffled())
-            _index = State(initialValue: 0)
+            initialIndex = 0
         } else {
             _order = State(initialValue: records)
-            _index = State(initialValue: start)
+            initialIndex = start
         }
+        _index = State(initialValue: initialIndex)
+        _spring = State(initialValue: CoverFlowSpring(initial: CGFloat(initialIndex)))
         _shuffled = State(initialValue: screening.shuffled)
     }
 
-    /// 当前舞台连续位置（拖拽与快拖时实时连续变化）
+    /// 当前舞台连续位置（拖拽、快拖与弹簧回弹实时连续变化）
     private var activePosition: CGFloat {
-        if let scrubPosition { return scrubPosition }
-        return CGFloat(index) + dragDelta
+        spring.position
     }
 
     /// 离舞台中央最近的索引（用于背景氛围与底部字幕实时跟随）
     private var centeredIndex: Int {
         guard !order.isEmpty else { return 0 }
-        return min(max(Int(activePosition.rounded()), 0), order.count - 1)
+        return min(max(Int(spring.position.rounded()), 0), order.count - 1)
     }
 
     private var current: MovieRecord? {
@@ -90,7 +224,7 @@ struct ScreeningView: View {
     }
 
     private var pausedByInteraction: Bool {
-        isFlipped || isDragging || scrubPosition != nil
+        isFlipped || isDragging || scrubPosition != nil || spring.isAnimating
     }
 
     var body: some View {
@@ -98,7 +232,22 @@ struct ScreeningView: View {
             stage
             controls
         }
-        .modifier(MotionRefresh(active: isDragging || scrubPosition != nil))
+        .modifier(MotionRefresh(active: isDragging || scrubPosition != nil || spring.isAnimating))
+        .onChange(of: gestureActive) { _, active in
+            if !active && isDragging {
+                let target = centeredIndex
+                index = target
+                isDragging = false
+                dragStartPosition = nil
+                spring.animate(
+                    to: CGFloat(target),
+                    response: reduceMotion ? 0.24 : 0.46,
+                    dampingFraction: 0.88,
+                    highRefreshEnabled: refreshRate.isEnabled,
+                    maxFPS: refreshRate.maximumFPS
+                )
+            }
+        }
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeAreaInsets = $0 }
         .environment(\.colorScheme, .dark)
         .statusBarHidden()
@@ -142,6 +291,9 @@ struct ScreeningView: View {
         }
         .onDisappear {
             UIApplication.shared.isIdleTimerDisabled = false
+            spring.stop()
+            prefetchTask?.cancel()
+            prefetchTask = nil
         }
     }
 
@@ -155,8 +307,8 @@ struct ScreeningView: View {
             let visibleRadius = landscape ? 5 : 3
             let library = store.library
             let center = centeredIndex
-            let low = max(0, center - visibleRadius)
-            let high = min(order.count - 1, center + visibleRadius)
+            let low = max(0, center - visibleRadius - 1)
+            let high = min(order.count - 1, center + visibleRadius + 1)
             let visibleItems: [VisibleEntry] = low <= high
                 ? (low...high).map { VisibleEntry(offset: $0, record: order[$0]) }
                 : []
@@ -164,30 +316,31 @@ struct ScreeningView: View {
             ZStack {
                 Color.black
 
-                // 全屏铺满的暗场虚化海报氛围
-                if let record = current {
-                    CoverFlowBackdrop(
-                        record: record,
-                        match: library.poster(for: record),
-                        size: size
-                    )
-                    .id(record.id)
-                    .transition(.opacity)
+                // 全屏铺满的暗场虚化海报氛围（独立于 3D 卡片做交叉淡入）
+                ZStack {
+                    if let record = current {
+                        CoverFlowBackdrop(
+                            record: record,
+                            match: library.poster(for: record),
+                            size: size
+                        )
+                        .id(record.id)
+                        .transition(.opacity)
+                    }
                 }
+                .animation(.easeInOut(duration: 0.34), value: current?.id)
 
                 // 以无控制面板为前提在整块屏幕内垂直居中，控制栏仅临时悬浮于上层
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
 
-                    // 3D 透视封面流区域（海报 + 地板倒影）
+                    // 3D 透视封面流区域（海报 + 地板倒影；由 CoverFlowSpring 逐帧驱动）
                     ZStack {
                         ForEach(visibleItems, id: \.record.id) { entry in
                             let delta = CGFloat(entry.offset) - activePosition
-                            let isCenter = entry.offset == index && !isDragging && scrubPosition == nil
                             coverFlowItem(
                                 record: entry.record,
                                 delta: delta,
-                                isCenter: isCenter,
                                 itemIndex: entry.offset,
                                 posterSize: posterSize,
                                 visibleRadius: CGFloat(visibleRadius),
@@ -196,31 +349,30 @@ struct ScreeningView: View {
                         }
                     }
                     .frame(width: size.width, height: posterSize.height * 1.22)
-                    .animation(
-                        isDragging || scrubPosition != nil
-                            ? nil
-                            : .spring(response: reduceMotion ? 0.25 : 0.48, dampingFraction: 0.84),
-                        value: index
-                    )
+                    .id(wrapToken)
+                    .transition(.opacity)
+                    .animation(.easeInOut(duration: 0.32), value: wrapToken)
 
-                    // 居中电影信息字幕区
-                    if let record = current {
-                        CoverFlowCaption(
-                            record: record,
-                            match: library.poster(for: record),
-                            ordinal: library.ordinal(of: record.id),
-                            yearOrdinal: library.yearOrdinal(of: record.id),
-                            landscape: landscape
-                        )
-                        .id(record.id)
-                        .transition(.opacity)
-                        .padding(.horizontal, 24)
-                        .padding(.top, landscape ? 6 : 10)
+                    // 居中电影信息字幕区（独立交叉淡入，不干扰卡片物理位移）
+                    ZStack {
+                        if let record = current {
+                            CoverFlowCaption(
+                                record: record,
+                                match: library.poster(for: record),
+                                ordinal: library.ordinal(of: record.id),
+                                yearOrdinal: library.yearOrdinal(of: record.id),
+                                landscape: landscape
+                            )
+                            .id(record.id)
+                            .transition(.opacity)
+                        }
                     }
+                    .padding(.horizontal, 24)
+                    .padding(.top, landscape ? 6 : 10)
+                    .animation(.easeInOut(duration: 0.34), value: current?.id)
 
                     Spacer(minLength: 0)
                 }
-                .animation(.easeInOut(duration: 0.45), value: current?.id)
             }
             .frame(width: size.width, height: size.height)
             .clipped()
@@ -237,7 +389,6 @@ struct ScreeningView: View {
     private func coverFlowItem(
         record: MovieRecord,
         delta: CGFloat,
-        isCenter: Bool,
         itemIndex: Int,
         posterSize: CGSize,
         visibleRadius: CGFloat,
@@ -247,6 +398,7 @@ struct ScreeningView: View {
         let sign: CGFloat = delta >= 0 ? 1 : -1
         let t = min(absD, 1)
         let smoothT = t * t * (3 - 2 * t)
+        let centerFactor = max(0, 1 - t)
 
         // 经典 Cover Flow 几何：中央正面居中，两侧对称向内倾角并紧密翼展排开
         let angle: Double = reduceMotion ? 0 : Double(-sign * 56 * smoothT)
@@ -268,7 +420,7 @@ struct ScreeningView: View {
             : 1.0
 
         let match = library.poster(for: record)
-        let flipAngle: Double = (isCenter && isFlipped) ? 180 : 0
+        let flipAngle: Double = (itemIndex == index && isFlipped) ? 180 : 0
 
         CoverFlowCard(
             record: record,
@@ -278,7 +430,7 @@ struct ScreeningView: View {
             size: posterSize,
             flipAngle: flipAngle,
             dimAmount: dimAmount,
-            isCenter: isCenter
+            centerFactor: centerFactor
         )
         .rotation3DEffect(
             .degrees(angle),
@@ -291,7 +443,7 @@ struct ScreeningView: View {
         .opacity(edgeFade)
         .zIndex(100 - Double(absD))
         .onTapGesture {
-            if isCenter {
+            if itemIndex == centeredIndex && !isDragging && !spring.isAnimating {
                 toggleFlip()
             } else {
                 jump(to: itemIndex)
@@ -317,12 +469,16 @@ struct ScreeningView: View {
     private func stageDragGesture(posterWidth: CGFloat) -> some Gesture {
         let sensitivity = max(posterWidth * 0.68, 110)
         return DragGesture(minimumDistance: 12)
+            .updating($gestureActive) { _, state, _ in
+                state = true
+            }
             .onChanged { value in
                 let dx = value.translation.width
                 let dy = value.translation.height
                 // 水平主导时才接管拖拽，保留背面票根备注区域的纵向滚动
                 guard abs(dx) >= abs(dy) * 1.1 || isDragging else { return }
                 if !isDragging {
+                    dragStartPosition = spring.position
                     isDragging = true
                     if isFlipped {
                         refreshRate.animate(.spring(response: 0.35, dampingFraction: 0.85)) {
@@ -330,16 +486,17 @@ struct ScreeningView: View {
                         }
                     }
                 }
-                var raw = -dx / sensitivity
-                let projected = CGFloat(index) + raw
+                let base = dragStartPosition ?? spring.position
+                let raw = -dx / sensitivity
+                var projected = base + raw
+                let maxPos = CGFloat(max(order.count - 1, 0))
                 // 边界橡皮筋阻尼
                 if projected < 0 {
-                    raw = -CGFloat(index) + projected * 0.25
-                } else if projected > CGFloat(max(order.count - 1, 0)) {
-                    let over = projected - CGFloat(max(order.count - 1, 0))
-                    raw = CGFloat(max(order.count - 1, 0) - index) + over * 0.25
+                    projected *= 0.25
+                } else if projected > maxPos {
+                    projected = maxPos + (projected - maxPos) * 0.25
                 }
-                dragDelta = raw
+                spring.drag(to: projected)
             }
             .onEnded { value in
                 let dx = value.translation.width
@@ -349,18 +506,24 @@ struct ScreeningView: View {
                     return
                 }
                 guard isDragging else { return }
-                // 结合拖动手势速度预测落点，支持一次轻拂滑过 1～4 部电影
-                let predictedDelta = -value.predictedEndTranslation.width / sensitivity
-                let clampedStep = max(-4, min(4, Int(predictedDelta.rounded())))
-                let fallbackStep = Int(dragDelta.rounded())
-                let chosenStep = clampedStep != 0 ? clampedStep : fallbackStep
-                let target = min(max(index + chosenStep, 0), max(order.count - 1, 0))
+                // 结合拖动手势速度预测落点，支持高速连滑一次扫过 1～5 部电影
+                let base = dragStartPosition ?? spring.position
+                let predictedPos = base + (-value.predictedEndTranslation.width / sensitivity)
+                let deltaFromCurrent = max(-5, min(5, predictedPos - spring.position))
+                let target = min(max(Int((spring.position + deltaFromCurrent).rounded()), 0), max(order.count - 1, 0))
+                let releaseVelocity = min(max(-value.velocity.width / sensitivity, -18), 18)
 
-                refreshRate.animate(.spring(response: 0.44, dampingFraction: 0.84)) {
-                    index = target
-                    dragDelta = 0
-                    isDragging = false
-                }
+                index = target
+                isDragging = false
+                dragStartPosition = nil
+                spring.animate(
+                    to: CGFloat(target),
+                    initialVelocity: releaseVelocity,
+                    response: reduceMotion ? 0.24 : 0.46,
+                    dampingFraction: 0.88,
+                    highRefreshEnabled: refreshRate.isEnabled,
+                    maxFPS: refreshRate.maximumFPS
+                )
             }
     }
 
@@ -407,14 +570,20 @@ struct ScreeningView: View {
                                 }
                             }
                             scrubPosition = newPos
+                            spring.drag(to: newPos)
                             controlsToken += 1
                         },
                         onEnd: { finalPos in
                             let target = min(max(Int(finalPos.rounded()), 0), order.count - 1)
-                            refreshRate.animate(.spring(response: 0.36, dampingFraction: 0.86)) {
-                                index = target
-                                scrubPosition = nil
-                            }
+                            index = target
+                            scrubPosition = nil
+                            spring.animate(
+                                to: CGFloat(target),
+                                response: reduceMotion ? 0.22 : 0.36,
+                                dampingFraction: 0.90,
+                                highRefreshEnabled: refreshRate.isEnabled,
+                                maxFPS: refreshRate.maximumFPS
+                            )
                             showControls()
                         }
                     )
@@ -474,19 +643,46 @@ struct ScreeningView: View {
 
     private func step(_ delta: Int) {
         guard !order.isEmpty else { return }
-        let next = (index + delta + order.count) % order.count
-        refreshRate.animate(.spring(response: reduceMotion ? 0.25 : 0.56, dampingFraction: 0.86)) {
+        let raw = index + delta
+        let next = (raw + order.count) % order.count
+        let wraps = (raw < 0 || raw >= order.count) && order.count > 2
+        if wraps {
             isFlipped = false
             index = next
+            spring.snap(to: CGFloat(next))
+            wrapToken += 1
+        } else {
+            if isFlipped {
+                refreshRate.animate(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    isFlipped = false
+                }
+            }
+            index = next
+            spring.animate(
+                to: CGFloat(next),
+                response: reduceMotion ? 0.24 : 0.52,
+                dampingFraction: 0.88,
+                highRefreshEnabled: refreshRate.isEnabled,
+                maxFPS: refreshRate.maximumFPS
+            )
         }
     }
 
     private func jump(to target: Int) {
         guard order.indices.contains(target) else { return }
-        refreshRate.animate(.spring(response: reduceMotion ? 0.25 : 0.48, dampingFraction: 0.85)) {
-            isFlipped = false
-            index = target
+        if isFlipped {
+            refreshRate.animate(.spring(response: 0.35, dampingFraction: 0.85)) {
+                isFlipped = false
+            }
         }
+        index = target
+        spring.animate(
+            to: CGFloat(target),
+            response: reduceMotion ? 0.24 : 0.48,
+            dampingFraction: 0.88,
+            highRefreshEnabled: refreshRate.isEnabled,
+            maxFPS: refreshRate.maximumFPS
+        )
     }
 
     private func toggleFlip() {
@@ -508,16 +704,16 @@ struct ScreeningView: View {
     private func toggleShuffle() {
         guard let record = current else { return }
         shuffled.toggle()
-        refreshRate.animate(.spring(response: 0.46, dampingFraction: 0.85)) {
-            isFlipped = false
-            if shuffled {
-                order = [record] + screening.records.filter { $0.id != record.id }.shuffled()
-                index = 0
-            } else {
-                order = screening.records
-                index = order.firstIndex { $0.id == record.id } ?? 0
-            }
+        isFlipped = false
+        if shuffled {
+            order = [record] + screening.records.filter { $0.id != record.id }.shuffled()
+            index = 0
+        } else {
+            order = screening.records
+            index = order.firstIndex { $0.id == record.id } ?? 0
         }
+        spring.snap(to: CGFloat(index))
+        wrapToken += 1
     }
 
     private func showControls() {
@@ -525,19 +721,36 @@ struct ScreeningView: View {
         controlsToken += 1
     }
 
-    /// 预加载当前居中电影前后各 4 部的海报，确保两侧翼展海报滑动时清晰不闪白
+    /// 可取消的防抖预加载：高速滑过片单时避免堆积大量无效网络请求饿死前台海报
     private func prefetchAround(_ center: Int) {
+        prefetchTask?.cancel()
         guard !order.isEmpty else { return }
-        let low = max(0, center - 4)
-        let high = min(order.count - 1, center + 4)
-        let paths = (low...high).compactMap { store.library.poster(for: order[$0])?.poster }
-        guard !paths.isEmpty else { return }
-        Task {
-            for path in paths {
-                for size in ["w780", "w342"] {
-                    if let url = PosterLoader.url(path, size: size) {
-                        _ = await PosterLoader.shared.load(url)
-                    }
+        let library = store.library
+        let offsets = [0, 1, -1, 2, -2, 3, -3]
+        var targets: [(offset: Int, path: String)] = []
+        for delta in offsets {
+            let idx = center + delta
+            guard order.indices.contains(idx),
+                  let path = library.poster(for: order[idx])?.poster else { continue }
+            targets.append((delta, path))
+        }
+        guard !targets.isEmpty else { return }
+        prefetchTask = Task {
+            try? await Task.sleep(for: .milliseconds(120))
+            guard !Task.isCancelled else { return }
+            for target in targets {
+                guard !Task.isCancelled else { return }
+                if let w780 = PosterLoader.url(target.path, size: "w780") {
+                    await PosterLoader.shared.prefetch(w780)
+                }
+                guard !Task.isCancelled else { return }
+                if let w342 = PosterLoader.url(target.path, size: "w342"),
+                   PosterLoader.shared.cached(w342) == nil {
+                    await PosterLoader.shared.prefetch(w342)
+                }
+                guard !Task.isCancelled else { return }
+                if abs(target.offset) <= 2 {
+                    _ = await PosterLoader.shared.loadBlurredBackdrop(for: target.path, source: nil)
                 }
             }
         }
@@ -551,28 +764,54 @@ private struct CoverFlowBackdrop: View {
     let match: PosterMatch?
     let size: CGSize
 
+    @State private var blurredImage: UIImage?
+
+    init(record: MovieRecord, match: PosterMatch?, size: CGSize) {
+        self.record = record
+        self.match = match
+        self.size = size
+        _blurredImage = State(initialValue: PosterLoader.shared.cachedBlurredBackdrop(for: match?.poster))
+    }
+
     var body: some View {
-        PosterArt(path: match?.poster, title: record.title, size: "w342")
-            .frame(width: size.width, height: size.height)
-            .clipped()
-            .blur(radius: 64, opaque: true)
-            .scaleEffect(1.16)
-            .overlay(Color.black.opacity(0.58))
-            .overlay(
-                LinearGradient(
-                    colors: [.black.opacity(0.35), .clear, .black.opacity(0.86)],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
+        Group {
+            if let blurredImage {
+                Image(uiImage: blurredImage)
+                    .resizable()
+                    .scaledToFill()
+            } else if match?.poster == nil {
+                TypographicPoster(title: record.title)
+                    .compositingGroup()
+                    .blur(radius: 64, opaque: true)
+            } else {
+                Color.black
+            }
+        }
+        .frame(width: size.width, height: size.height)
+        .clipped()
+        .scaleEffect(1.16)
+        .overlay(Color.black.opacity(0.58))
+        .overlay(
+            LinearGradient(
+                colors: [.black.opacity(0.35), .clear, .black.opacity(0.86)],
+                startPoint: .top,
+                endPoint: .bottom
             )
-            .overlay(
-                RadialGradient(
-                    colors: [.clear, .black.opacity(0.55)],
-                    center: .center,
-                    startRadius: min(size.width, size.height) * 0.22,
-                    endRadius: max(size.width, size.height) * 0.78
-                )
+        )
+        .overlay(
+            RadialGradient(
+                colors: [.clear, .black.opacity(0.55)],
+                center: .center,
+                startRadius: min(size.width, size.height) * 0.22,
+                endRadius: max(size.width, size.height) * 0.78
             )
+        )
+        .task(id: match?.poster) {
+            guard blurredImage == nil, let path = match?.poster else { return }
+            let src = PosterLoader.shared.bestCachedImage(for: path)
+            guard let blurred = await PosterLoader.shared.loadBlurredBackdrop(for: path, source: src) else { return }
+            blurredImage = blurred
+        }
     }
 }
 
@@ -586,7 +825,7 @@ private struct CoverFlowCard: View {
     let size: CGSize
     let flipAngle: Double
     let dimAmount: CGFloat
-    let isCenter: Bool
+    let centerFactor: CGFloat
 
     var body: some View {
         let reflectionHeight = (size.height * 0.22).rounded()
@@ -611,9 +850,9 @@ private struct CoverFlowCard: View {
                 }
             }
             .shadow(
-                color: .black.opacity(isCenter ? 0.68 : 0.45),
-                radius: isCenter ? 32 : 16,
-                y: isCenter ? 18 : 10
+                color: .black.opacity(0.45 + 0.23 * centerFactor),
+                radius: 16 + 16 * centerFactor,
+                y: 10 + 8 * centerFactor
             )
 
             // 经典 Cover Flow 镜面地板倒影：背面使用轻量静态暗面，避免倒影里嵌套 ScrollView
@@ -629,7 +868,7 @@ private struct CoverFlowCard: View {
             .blur(radius: 1.5)
             .mask {
                 LinearGradient(
-                    colors: [.white.opacity(isCenter ? 0.28 : 0.16), .clear],
+                    colors: [.white.opacity(0.16 + 0.12 * centerFactor), .clear],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -647,7 +886,7 @@ private struct CoverFlowCard: View {
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(.white.opacity(isCenter ? 0.22 : 0.12), lineWidth: 1)
+                    .strokeBorder(.white.opacity(0.12 + 0.10 * centerFactor), lineWidth: 1)
             )
     }
 

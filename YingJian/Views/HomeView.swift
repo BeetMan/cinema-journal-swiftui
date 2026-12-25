@@ -196,10 +196,10 @@ struct HomeView: View {
                 record: record, match: match, ordinal: ordinal, height: ticketHeight,
                 controller: ticketTransition
             )
+            .modifier(HomePosterAnchor(controller: ticketTransition, slot: slot, kind: .ticket))
+            .zoomSource(source, in: zoom)
         }
         .buttonStyle(.plain)
-        .modifier(HomePosterAnchor(controller: ticketTransition, slot: slot, kind: .ticket))
-        .zoomSource(source, in: zoom)
         .contextMenu { menu(for: record, in: section) }
     }
 
@@ -456,12 +456,16 @@ struct ShadowPathBackground: UIViewRepresentable {
     var cornerRadius: CGFloat
     var opacity: Float
     var radius: CGFloat
+    var x: CGFloat = 0
     var y: CGFloat
     var isCapsule: Bool = false
 
     final class ShadowView: UIView {
         var cornerRadius: CGFloat = 0
         var isCapsule = false
+        private var lastBounds: CGRect = .zero
+        private var lastRadius: CGFloat = -1
+        private var lastIsCapsule = false
 
         override init(frame: CGRect) {
             super.init(frame: frame)
@@ -483,10 +487,16 @@ struct ShadowPathBackground: UIViewRepresentable {
         func updatePath() {
             guard bounds.width > 0, bounds.height > 0 else {
                 layer.shadowPath = nil
+                lastBounds = .zero
                 return
             }
-            let r = isCapsule ? min(bounds.width, bounds.height) / 2 : cornerRadius
-            layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: r).cgPath
+            if bounds != lastBounds || cornerRadius != lastRadius || isCapsule != lastIsCapsule {
+                let r = isCapsule ? min(bounds.width, bounds.height) / 2 : cornerRadius
+                layer.shadowPath = UIBezierPath(roundedRect: bounds, cornerRadius: r).cgPath
+                lastBounds = bounds
+                lastRadius = cornerRadius
+                lastIsCapsule = isCapsule
+            }
         }
     }
 
@@ -505,7 +515,7 @@ struct ShadowPathBackground: UIViewRepresentable {
         view.isCapsule = isCapsule
         view.layer.shadowOpacity = opacity
         view.layer.shadowRadius = radius
-        view.layer.shadowOffset = CGSize(width: 0, height: y)
+        view.layer.shadowOffset = CGSize(width: x, height: y)
         view.updatePath()
     }
 }

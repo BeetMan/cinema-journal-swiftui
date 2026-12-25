@@ -66,25 +66,19 @@ struct TicketCard: View {
             stubPanel
         }
         .frame(height: height)
-        // 整张票只裁切一次，避免给每个文字、徽标图层分别加异形遮罩。
-        .compositingGroup()
-        .clipShape(shape)
         .background {
-            // 阴影只跟随纸张轮廓，海报加载和转场隐藏都不改变投影。
+            ShadowPathBackground(cornerRadius: 16, opacity: 0.12, radius: 14, y: 7)
             shape.fill(Palette.surface)
-                .shadow(color: .black.opacity(0.12), radius: 14, y: 7)
         }
         .overlay(shape.stroke(Palette.hairline, lineWidth: 1))
         .contentShape(shape)
         .accessibilityElement(children: .combine)
     }
 
-    /// 左侧海报区（转场拆票时复用同一布局）
+    /// 左侧海报区（单叶 UIImageView + maskedCorners 实现左圆右直，零离屏遮罩）
     var posterPanel: some View {
-        Color.clear
-            .frame(width: posterWidth)
-            .overlay { PosterArt(path: match?.poster, title: record.title) }
-            .clipped()
+        PosterArt(path: match?.poster, title: record.title, leftRoundedRadius: 16)
+            .frame(width: posterWidth, height: height)
             .overlay(alignment: .topLeading) {
                 if record.isUpcoming {
                     Text("待看")

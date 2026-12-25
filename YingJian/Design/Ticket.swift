@@ -92,8 +92,8 @@ struct TicketStub: View {
             }
         }
         .background {
+            ShadowPathBackground(cornerRadius: 20, opacity: 0.14, radius: 20, y: 10)
             paper.fill(Palette.surface)
-                .shadow(color: .black.opacity(0.14), radius: 20, y: 10)
         }
         .overlay(paper.stroke(Palette.hairline, lineWidth: 1))
     }
