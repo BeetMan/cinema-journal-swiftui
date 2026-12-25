@@ -5,6 +5,7 @@ import MovieTrackerCore
 /// 编辑、删除放在这一层：相邻几页会预先建好，放在每页里工具栏会出现好几个「编辑」
 struct MovieDetailPager: View {
     var overlayController: TicketTransitionController? = nil
+    var overlaySessionID: UUID? = nil
     var overlaySafeInsets: EdgeInsets = EdgeInsets()
     var onCurrentChange: ((String) -> Void)? = nil
     var onScrollAtTopChange: ((Bool) -> Void)? = nil
@@ -27,6 +28,7 @@ struct MovieDetailPager: View {
         route: DetailRoute,
         library: Library,
         overlayController: TicketTransitionController? = nil,
+        overlaySessionID: UUID? = nil,
         overlaySafeInsets: EdgeInsets = EdgeInsets(),
         onCurrentChange: ((String) -> Void)? = nil,
         onScrollAtTopChange: ((Bool) -> Void)? = nil,
@@ -34,6 +36,7 @@ struct MovieDetailPager: View {
         onDeleteClose: (() -> Void)? = nil
     ) {
         self.overlayController = overlayController
+        self.overlaySessionID = overlaySessionID
         self.overlaySafeInsets = overlaySafeInsets
         self.onCurrentChange = onCurrentChange
         self.onScrollAtTopChange = onScrollAtTopChange
@@ -87,9 +90,10 @@ struct MovieDetailPager: View {
         .hidesTopScrollEdgeEffect()
         // 相邻那页不从两侧安全区（Duo 右边的状态栏一列、横屏时的刘海两侧）露出来
         .clipShape(HorizontalClip())
-        // 用同步 overlay 叠放导航控件：标准机在顶栏，iPhone Duo 自动归位到右侧侧边栏
+        // 用同步 overlay 叠放导航控件：iOS 26+ 标准机改由顶层 UnifiedTopBarOverlay 无缝形变接管，
+        // iOS 17–25 与 iPhone Duo 右侧栏形态继续使用页面内 overlayChrome。
         .overlay(alignment: .top) {
-            if let overlayController {
+            if let overlayController, !overlayController.usesUnifiedTopBar || hasTrailingRail {
                 Group {
                     if #available(iOS 26.0, *) {
                         GlassEffectContainer(spacing: 0) {
@@ -118,9 +122,21 @@ struct MovieDetailPager: View {
         }
         .onAppear {
             if let current { onCurrentChange?(current) }
+            syncDetailChrome(ids: ids, record: record, library: library)
         }
         .onChange(of: current) { _, value in
             if let value { onCurrentChange?(value) }
+            let nextRecord = value.flatMap { library.record(id: $0) }
+            syncDetailChrome(ids: ids, record: nextRecord, library: library)
+        }
+        .onChange(of: ids.count) { _, _ in
+            syncDetailChrome(ids: ids, record: record, library: library)
+        }
+        .onChange(of: record?.id) { _, _ in
+            syncDetailChrome(ids: ids, record: record, library: library)
+        }
+        .onChange(of: hasTrailingRail) { _, _ in
+            syncDetailChrome(ids: ids, record: record, library: library)
         }
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -291,6 +307,20 @@ struct MovieDetailPager: View {
     private var overlayHorizontalPadding: CGFloat {
         if #available(iOS 26.0, *) { return 20 }
         return 16
+    }
+
+    private func syncDetailChrome(ids: [String], record: MovieRecord?, library: Library) {
+        guard let overlayController, overlayController.usesUnifiedTopBar, !hasTrailingRail else { return }
+        if let overlaySessionID, overlayController.session?.id != overlaySessionID { return }
+        let chrome = overlayController.detailChrome
+        chrome.sessionID = overlaySessionID ?? overlayController.session?.id
+        chrome.hasRecord = record != nil
+        chrome.pageIndex = current.flatMap { ids.firstIndex(of: $0) }
+        chrome.pageTotal = ids.count
+        chrome.onClose = { onOverlayClose?() }
+        chrome.onPlay = { openCoverFlow(startingAt: record, in: library) }
+        chrome.onShare = { sharing = record }
+        chrome.onEdit = { editing = record }
     }
 
     private func openCoverFlow(startingAt record: MovieRecord?, in library: Library) {

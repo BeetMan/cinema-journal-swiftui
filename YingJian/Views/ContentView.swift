@@ -70,6 +70,11 @@ struct ContentView: View {
         safeAreaInsets.hasTrailingStatusRail
     }
 
+    private var usesUnifiedTopBar: Bool {
+        if #available(iOS 26.0, *) { return !hasTrailingRail }
+        return false
+    }
+
     private var showFAB: Bool {
         !store.records.isEmpty && path.isEmpty
     }
@@ -93,13 +98,15 @@ struct ContentView: View {
                         HomeView(
                             zoom: zoom,
                             play: { screening = $0 },
-                            pushDetail: pushDetail
+                            pushDetail: pushDetail,
+                            topBarInset: usesUnifiedTopBar ? 48 : 0
                         )
                         .environment(\.heroAutoplayPaused, scenePhase != .active || !path.isEmpty || sheet != nil || screening != nil)
                     }
                 }
                 .background(Palette.background)
                 .navigationBarTitleDisplayMode(.inline)
+                .toolbar(usesUnifiedTopBar ? .hidden : .visible, for: .navigationBar)
                 .navigationDestination(for: DetailRoute.self) { route in
                     if route.transition == .zoom {
                         MovieDetailPager(route: route, library: store.library)
@@ -125,31 +132,33 @@ struct ContentView: View {
                     .toolbar(.visible, for: .navigationBar)
                 }
                 .toolbar {
-                    ToolbarItem(placement: .topBarLeading) {
-                        if !store.records.isEmpty {
-                            Button {
-                                path.append(ToolRoute.stats)
-                            } label: {
-                                Image(systemName: "chart.bar")
-                                    .foregroundStyle(Palette.ink)
+                    if !usesUnifiedTopBar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            if !store.records.isEmpty {
+                                Button {
+                                    path.append(ToolRoute.stats)
+                                } label: {
+                                    Image(systemName: "chart.bar")
+                                        .foregroundStyle(Palette.ink)
+                                }
+                                .accessibilityLabel("观影统计")
+                                .modifier(toolbarLock)
                             }
-                            .accessibilityLabel("观影统计")
-                            .modifier(toolbarLock)
                         }
-                    }
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        if !store.records.isEmpty {
-                            Button {
-                                path.append(ToolRoute.search)
-                            } label: {
-                                Image(systemName: "magnifyingglass")
-                                    .foregroundStyle(Palette.ink)
+                        ToolbarItemGroup(placement: .topBarTrailing) {
+                            if !store.records.isEmpty {
+                                Button {
+                                    path.append(ToolRoute.search)
+                                } label: {
+                                    Image(systemName: "magnifyingglass")
+                                        .foregroundStyle(Palette.ink)
+                                }
+                                .accessibilityLabel("搜索与筛选")
+                                .modifier(toolbarLock)
                             }
-                            .accessibilityLabel("搜索与筛选")
-                            .modifier(toolbarLock)
+                            syncButton.modifier(toolbarLock)
+                            moreMenu.modifier(toolbarLock)
                         }
-                        syncButton.modifier(toolbarLock)
-                        moreMenu.modifier(toolbarLock)
                     }
                 }
             }
@@ -173,9 +182,44 @@ struct ContentView: View {
             }
 
             TicketDetailOverlay(controller: ticketTransition)
+
+            if #available(iOS 26.0, *), usesUnifiedTopBar {
+                UnifiedTopBarOverlay(
+                    controller: ticketTransition,
+                    safeAreaInsets: safeAreaInsets,
+                    visible: path.isEmpty,
+                    hasRecords: !store.records.isEmpty,
+                    syncLabel: store.syncConfig == nil ? "设置同步" : "立即同步",
+                    syncSymbol: store.syncError == nil
+                        ? "arrow.triangle.2.circlepath"
+                        : "exclamationmark.arrow.triangle.2.circlepath",
+                    syncHasError: store.syncError != nil,
+                    isSyncing: store.isSyncing,
+                    onStats: { path.append(ToolRoute.stats) },
+                    onSearch: { path.append(ToolRoute.search) },
+                    onSync: {
+                        if store.syncConfig == nil {
+                            sheet = .syncSettings
+                        } else {
+                            Task { await store.syncNow() }
+                        }
+                    },
+                    syncMenuContent: {
+                        Section(syncStatus) {
+                            Button("同步设置", systemImage: "gearshape") { sheet = .syncSettings }
+                        }
+                    },
+                    moreMenuContent: {
+                        moreMenuItems
+                    }
+                )
+            }
         }
         .animation(.snappy(duration: 0.24), value: showFAB)
         .onGeometryChange(for: EdgeInsets.self) { $0.safeAreaInsets } action: { safeAreaInsets = $0 }
+        .onChange(of: usesUnifiedTopBar, initial: true) { _, value in
+            ticketTransition.usesUnifiedTopBar = value
+        }
         .overlay(alignment: .bottom) {
             if let pending = store.pendingUndo, !ticketTransition.blocksHomeInteraction {
                 UndoDeleteToast(
@@ -282,35 +326,40 @@ struct ContentView: View {
     }
 
     /// 更多菜单：收纳布局切换、放映模式与设置，让顶栏保持简洁
-    private var moreMenu: some View {
-        Menu {
-            if !store.records.isEmpty {
-                Section("视图") {
-                    Picker("布局", selection: $layout) {
-                        ForEach(HomeLayout.allCases) { item in
-                            Label(item.label, systemImage: item.icon).tag(item)
-                        }
+    @ViewBuilder
+    private var moreMenuItems: some View {
+        if !store.records.isEmpty {
+            Section("视图") {
+                Picker("布局", selection: $layout) {
+                    ForEach(HomeLayout.allCases) { item in
+                        Label(item.label, systemImage: item.icon).tag(item)
                     }
                 }
-                Section("放映") {
-                    Button("放映全部", systemImage: "play.rectangle") {
-                        screening = Screening(title: "全部", records: store.library.records)
-                    }
-                    Button("随机放映", systemImage: "shuffle") {
-                        screening = Screening(title: "随机", records: store.library.records, shuffled: true)
-                    }
+            }
+            Section("放映") {
+                Button("放映全部", systemImage: "play.rectangle") {
+                    screening = Screening(title: "全部", records: store.library.records)
                 }
-                Section {
-                    Button("观影统计", systemImage: "chart.bar") {
-                        path.append(ToolRoute.stats)
-                    }
+                Button("随机放映", systemImage: "shuffle") {
+                    screening = Screening(title: "随机", records: store.library.records, shuffled: true)
                 }
             }
             Section {
-                Button("设置", systemImage: "gearshape") {
-                    sheet = .settings
+                Button("观影统计", systemImage: "chart.bar") {
+                    path.append(ToolRoute.stats)
                 }
             }
+        }
+        Section {
+            Button("设置", systemImage: "gearshape") {
+                sheet = .settings
+            }
+        }
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            moreMenuItems
         } label: {
             Image(systemName: "ellipsis")
                 .foregroundStyle(Palette.ink)
@@ -368,6 +417,210 @@ private struct HomeToolbarLock: ViewModifier {
 
     func body(content: Content) -> some View {
         content.disabled(controller.blocksHomeInteraction)
+    }
+}
+
+/// iOS 26+ 统一顶层 Liquid Glass 融合顶栏：首页与详情共用同一 GlassEffectContainer 与 @Namespace，
+/// 打开/关闭影片详情时左侧「统计 ↔ 返回」与右侧三图标胶囊原地液态融合形变，页码胶囊 materialize 进出。
+@available(iOS 26.0, *)
+private struct UnifiedTopBarOverlay<SyncMenu: View, MoreMenu: View>: View {
+    let controller: TicketTransitionController
+    let safeAreaInsets: EdgeInsets
+    let visible: Bool
+    let hasRecords: Bool
+    let syncLabel: String
+    let syncSymbol: String
+    let syncHasError: Bool
+    let isSyncing: Bool
+    let onStats: () -> Void
+    let onSearch: () -> Void
+    let onSync: () -> Void
+    @ViewBuilder let syncMenuContent: () -> SyncMenu
+    @ViewBuilder let moreMenuContent: () -> MoreMenu
+
+    @Namespace private var glass
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    var body: some View {
+        let showingDetail = controller.isActive && controller.enterLaunched && !controller.isClosing
+        let chrome = controller.detailChrome
+
+        VStack(spacing: 0) {
+            GlassEffectContainer(spacing: 16) {
+                Group {
+                    if sizeClass == .compact {
+                        HStack(spacing: 16) {
+                            leadingControl(showingDetail: showingDetail, chrome: chrome)
+                            pagePillSlot(showingDetail: showingDetail, chrome: chrome)
+                            Spacer(minLength: 8)
+                            trailingCapsule(showingDetail: showingDetail, chrome: chrome)
+                        }
+                    } else {
+                        ZStack {
+                            HStack {
+                                leadingControl(showingDetail: showingDetail, chrome: chrome)
+                                Spacer()
+                                trailingCapsule(showingDetail: showingDetail, chrome: chrome)
+                            }
+                            pagePillSlot(showingDetail: showingDetail, chrome: chrome)
+                        }
+                    }
+                }
+            }
+            .animation(.spring(response: 0.40, dampingFraction: 0.86), value: showingDetail)
+            .padding(.horizontal, 20)
+            .padding(.leading, safeAreaInsets.leading)
+            .padding(.trailing, safeAreaInsets.trailing)
+            .frame(height: 44)
+            .padding(.top, max(8, safeAreaInsets.top))
+
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .ignoresSafeArea()
+        .opacity(visible ? 1 : 0)
+        .allowsHitTesting(visible)
+        .accessibilityHidden(!visible)
+        .animation(.easeOut(duration: 0.16), value: visible)
+    }
+
+    @ViewBuilder
+    private func leadingControl(showingDetail: Bool, chrome: DetailChromeState) -> some View {
+        if showingDetail {
+            Button {
+                chrome.onClose?()
+            } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 17, weight: .medium))
+                    .imageScale(.large)
+                    .foregroundStyle(Palette.ink)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("返回")
+            .glassEffect(.regular.interactive(), in: .circle)
+            .glassEffectID("leading", in: glass)
+            .glassEffectTransition(.matchedGeometry)
+        } else if hasRecords {
+            Button(action: onStats) {
+                Image(systemName: "chart.bar")
+                    .font(.system(size: 17, weight: .medium))
+                    .imageScale(.large)
+                    .foregroundStyle(Palette.ink)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("观影统计")
+            .glassEffect(.regular.interactive(), in: .circle)
+            .glassEffectID("leading", in: glass)
+            .glassEffectTransition(.matchedGeometry)
+        }
+    }
+
+    @ViewBuilder
+    private func pagePillSlot(showingDetail: Bool, chrome: DetailChromeState) -> some View {
+        if showingDetail, chrome.pageTotal > 1, let idx = chrome.pageIndex {
+            Text(verbatim: "\(idx + 1) / \(chrome.pageTotal)")
+                .font(Typeface.mono(12))
+                .foregroundStyle(Palette.ink.opacity(0.85))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .glassEffect(.regular, in: .capsule)
+                .accessibilityLabel("第 \(idx + 1) 部，共 \(chrome.pageTotal) 部，左右滑动切换")
+                .glassEffectID("pagePill", in: glass)
+                .glassEffectTransition(.materialize)
+                .modifier(DetailPagePillDragFade(controller: controller))
+        }
+    }
+
+    @ViewBuilder
+    private func trailingCapsule(showingDetail: Bool, chrome: DetailChromeState) -> some View {
+        if showingDetail {
+            HStack(spacing: 11) {
+                barIconButton("play.rectangle", label: "放映全部", disabled: !chrome.hasRecord) {
+                    chrome.onPlay?()
+                }
+                barIconButton("square.and.arrow.up", label: "分享票根", disabled: !chrome.hasRecord) {
+                    chrome.onShare?()
+                }
+                barIconButton("pencil", label: "编辑", disabled: !chrome.hasRecord) {
+                    chrome.onEdit?()
+                }
+            }
+            .padding(.horizontal, 2)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .glassEffectID("trailing", in: glass)
+            .glassEffectTransition(.matchedGeometry)
+        } else {
+            HStack(spacing: 11) {
+                if hasRecords {
+                    barIconButton("magnifyingglass", label: "搜索与筛选", disabled: false, action: onSearch)
+                }
+                Menu {
+                    syncMenuContent()
+                } label: {
+                    Image(systemName: syncSymbol)
+                        .font(.system(size: 17, weight: .medium))
+                        .imageScale(.large)
+                        .foregroundStyle(syncHasError ? Palette.accent : Palette.ink)
+                        .symbolEffect(.pulse, isActive: isSyncing)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                } primaryAction: {
+                    onSync()
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(syncLabel)
+
+                Menu {
+                    moreMenuContent()
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.system(size: 17, weight: .medium))
+                        .imageScale(.large)
+                        .foregroundStyle(Palette.ink)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("更多")
+            }
+            .padding(.horizontal, 2)
+            .glassEffect(.regular.interactive(), in: .capsule)
+            .glassEffectID("trailing", in: glass)
+            .glassEffectTransition(.matchedGeometry)
+        }
+    }
+
+    private func barIconButton(
+        _ symbol: String,
+        label: String,
+        disabled: Bool,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 17, weight: .medium))
+                .imageScale(.large)
+                .foregroundStyle(Palette.ink)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+        .disabled(disabled)
+    }
+}
+
+/// 隔离页码胶囊的跟手淡出，避免拖动期间重建顶层 UnifiedTopBarOverlay。
+private struct DetailPagePillDragFade: ViewModifier {
+    let controller: TicketTransitionController
+
+    func body(content: Content) -> some View {
+        let opacity = max(0, 1 - controller.drag.progress * 2.4)
+        content.visualEffect { view, _ in view.opacity(opacity) }
     }
 }
 

@@ -171,6 +171,31 @@ private final class ClosingTrackProxy: NSObject {
     }
 }
 
+/// 统一 Liquid Glass 顶栏观察的详情栏状态，独立于首页和拖动进度，避免无关视图重建。
+@MainActor
+@Observable
+final class DetailChromeState {
+    var sessionID: UUID?
+    var hasRecord = false
+    var pageIndex: Int?
+    var pageTotal = 0
+    @ObservationIgnored var onClose: (() -> Void)?
+    @ObservationIgnored var onPlay: (() -> Void)?
+    @ObservationIgnored var onShare: (() -> Void)?
+    @ObservationIgnored var onEdit: (() -> Void)?
+
+    func reset() {
+        sessionID = nil
+        hasRecord = false
+        pageIndex = nil
+        pageTotal = 0
+        onClose = nil
+        onPlay = nil
+        onShare = nil
+        onEdit = nil
+    }
+}
+
 /// 首页各入口共用的详情转场、下拉和侧滑返回。
 @MainActor
 @Observable
@@ -246,6 +271,9 @@ final class TicketTransitionController {
     @ObservationIgnored private var resignActiveObserver: NSObjectProtocol?
     private var hasAlignedTarget = false
     let refreshRate = RefreshRateController()
+    let detailChrome = DetailChromeState()
+    /// iOS 26+ 标准布局由顶层 UnifiedTopBarOverlay 接管首页/详情融合顶栏
+    @ObservationIgnored var usesUnifiedTopBar = false
 
     init() {
         resignActiveObserver = NotificationCenter.default.addObserver(
@@ -542,6 +570,7 @@ final class TicketTransitionController {
         dragSlot = nil
         detailScrollAtTop = true
         drag = DismissDrag()
+        detailChrome.reset()
     }
 
     /// 删除记录或接收分享时也可以直接结束转场。
@@ -806,6 +835,7 @@ private struct TicketDetailPresenter: View {
                     route: session.route,
                     library: store.library,
                     overlayController: controller,
+                    overlaySessionID: session.id,
                     overlaySafeInsets: effectiveSafeInsets,
                     onCurrentChange: { currentRecordID = $0 },
                     onScrollAtTopChange: { atTop in
