@@ -83,10 +83,11 @@ final class ContainerView: UIView {
 
 extension PosterReturnLayer {
     final class Coordinator: NSObject {
-        private let sessionID: UUID
-        private let onComplete: (UUID) -> Void
+        private var sessionID: UUID
+        private var onComplete: (UUID) -> Void
 
         private weak var view: ContainerView?
+        private var offsetLayer: CALayer?
         private var flightLayer: CALayer?
         private var imageLayer: CALayer?
         private var maskLayer: CAShapeLayer?
@@ -95,17 +96,34 @@ extension PosterReturnLayer {
         private var model: Model?
         private var flightActive = false
         private var completionFired = false
+        private var flightStartMediaTime: CFTimeInterval = 0
+        private var flightDuration: TimeInterval = 0
 
         private struct Model {
             var sessionID: UUID
             var image: UIImage
             var endRect: CGRect
+            var returnOffset: CGSize
             var endRadii: RectangleCornerRadii
             var duration: TimeInterval
             var frameRate: PosterReturnFrameRate
             var endShadowOpacity: CGFloat
             var endShadowRadius: CGFloat
             var endShadowY: CGFloat
+        }
+
+        private struct CapturedState {
+            var flightPosition: CGPoint
+            var flightBounds: CGRect
+            var imageBounds: CGRect
+            var borderBounds: CGRect
+            var maskPath: CGPath?
+            var borderPath: CGPath?
+            var borderOpacity: Float
+            var shadowPath: CGPath?
+            var shadowOpacity: Float
+            var shadowRadius: CGFloat
+            var shadowOffset: CGSize
         }
 
         init(sessionID: UUID, onComplete: @escaping (UUID) -> Void) {
@@ -116,13 +134,17 @@ extension PosterReturnLayer {
         // MARK: - 挂载与更新
 
         fileprivate func attach(view: ContainerView, representable: PosterReturnLayer) {
+            self.sessionID = representable.sessionID
+            self.onComplete = representable.onComplete
             self.view = view
             buildLayerTree(in: view)
-            applyInitial(representable: representable)
-            startFlight(representable: representable)
+            applyInitial(representable: representable, in: view)
+            startFlight(representable: representable, fromCaptured: nil, duration: representable.duration)
         }
 
         fileprivate func sync(representable: PosterReturnLayer, view: ContainerView) {
+            self.view = view
+            self.onComplete = representable.onComplete
             guard let model else {
                 attach(view: view, representable: representable)
                 return
@@ -133,12 +155,17 @@ extension PosterReturnLayer {
                 attach(view: view, representable: representable)
                 return
             }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            imageLayer?.backgroundColor = Self.backgroundCGColor(for: view.traitCollection)
+            CATransaction.commit()
             retargetIfNeeded(representable: representable, model: model)
         }
 
         fileprivate func teardown(view: ContainerView) {
             removeAllAnimations()
-            flightLayer?.removeFromSuperlayer()
+            offsetLayer?.removeFromSuperlayer()
+            offsetLayer = nil
             flightLayer = nil
             imageLayer = nil
             maskLayer = nil
@@ -147,43 +174,60 @@ extension PosterReturnLayer {
             model = nil
             flightActive = false
             completionFired = false
+            flightStartMediaTime = 0
+            flightDuration = 0
         }
 
         // MARK: - 图层树
 
         private func buildLayerTree(in view: ContainerView) {
+            let offset = CALayer()
+            offset.name = "posterReturn.offset"
+            offset.anchorPoint = .zero
+            offset.position = .zero
+            offset.masksToBounds = false
+
             let flight = CALayer()
             flight.name = "posterReturn.flight"
             flight.backgroundColor = nil
 
             let image = CALayer()
             image.name = "posterReturn.image"
+            image.anchorPoint = .zero
+            image.position = .zero
             image.contentsGravity = .resizeAspectFill
             image.masksToBounds = true
-            image.backgroundColor = Self.backgroundCGColor
+            image.backgroundColor = Self.backgroundCGColor(for: view.traitCollection)
 
             let mask = CAShapeLayer()
             mask.name = "posterReturn.mask"
+            mask.anchorPoint = .zero
+            mask.position = .zero
             image.mask = mask
 
             let border = CAShapeLayer()
             border.name = "posterReturn.border"
+            border.anchorPoint = .zero
+            border.position = .zero
             border.fillColor = nil
             border.lineWidth = 1
             border.strokeColor = UIColor.white.withAlphaComponent(0.1).cgColor
 
             flight.addSublayer(image)
             flight.addSublayer(border)
-            view.layer.addSublayer(flight)
+            offset.addSublayer(flight)
+            view.layer.addSublayer(offset)
 
+            offsetLayer = offset
             flightLayer = flight
             imageLayer = image
             maskLayer = mask
             borderLayer = border
         }
 
-        private func applyInitial(representable: PosterReturnLayer) {
-            guard let flight = flightLayer,
+        private func applyInitial(representable: PosterReturnLayer, in view: ContainerView) {
+            guard let offset = offsetLayer,
+                  let flight = flightLayer,
                   let image = imageLayer,
                   let mask = maskLayer,
                   let border = borderLayer else { return }
@@ -194,12 +238,15 @@ extension PosterReturnLayer {
 
             CATransaction.begin()
             CATransaction.setDisableActions(true)
+            offset.position = CGPoint(x: representable.returnOffset.width, y: representable.returnOffset.height)
             image.contents = representable.image.cgImage
             image.contentsScale = representable.image.scale
-            flight.frame = start
-            image.frame = startBounds
+            image.backgroundColor = Self.backgroundCGColor(for: view.traitCollection)
+            flight.bounds = startBounds
+            flight.position = CGPoint(x: start.midX, y: start.midY)
+            image.bounds = startBounds
             mask.path = startPath
-            border.frame = startBounds
+            border.bounds = startBounds
             border.path = startPath
             border.opacity = 1
             flight.shadowColor = UIColor.black.cgColor
@@ -210,29 +257,44 @@ extension PosterReturnLayer {
             CATransaction.commit()
         }
 
+        private func captureState() -> CapturedState? {
+            guard let flight = flightLayer,
+                  let image = imageLayer,
+                  let mask = maskLayer,
+                  let border = borderLayer else { return nil }
+            return CapturedState(
+                flightPosition: flight.presentation()?.position ?? flight.position,
+                flightBounds: flight.presentation()?.bounds ?? flight.bounds,
+                imageBounds: image.presentation()?.bounds ?? image.bounds,
+                borderBounds: border.presentation()?.bounds ?? border.bounds,
+                maskPath: mask.presentation()?.path ?? mask.path,
+                borderPath: border.presentation()?.path ?? border.path,
+                borderOpacity: border.presentation()?.opacity ?? border.opacity,
+                shadowPath: flight.presentation()?.shadowPath ?? flight.shadowPath,
+                shadowOpacity: flight.presentation()?.shadowOpacity ?? flight.shadowOpacity,
+                shadowRadius: flight.presentation()?.shadowRadius ?? flight.shadowRadius,
+                shadowOffset: flight.presentation()?.shadowOffset ?? flight.shadowOffset
+            )
+        }
+
         // MARK: - 飞行动画
 
-        private func startFlight(representable: PosterReturnLayer) {
+        private func startFlight(
+            representable: PosterReturnLayer,
+            fromCaptured: CapturedState?,
+            duration requestedDuration: TimeInterval
+        ) {
             guard let flight = flightLayer,
                   let image = imageLayer,
                   let mask = maskLayer,
                   let border = borderLayer else { return }
 
-            let end = Self.landingRect(representable: representable)
+            let end = representable.endRect
             let endBounds = CGRect(origin: .zero, size: end.size)
             let endPath = Self.roundedPath(bounds: endBounds, radii: representable.endRadii)
 
             // 先捕获写模型终值前的可见状态（presentation 优先，模型层兜底），作为动画起点。
-            let fromPosition = flight.presentation()?.position ?? flight.position
-            let fromBounds = flight.presentation()?.bounds ?? flight.bounds
-            let fromImageBounds = image.presentation()?.bounds ?? image.bounds
-            let fromMaskPath = mask.presentation()?.path ?? mask.path
-            let fromBorderPath = border.presentation()?.path ?? border.path
-            let fromBorderOpacity = border.presentation()?.opacity ?? border.opacity
-            let fromShadowPath = flight.presentation()?.shadowPath ?? flight.shadowPath
-            let fromShadowOpacity = flight.presentation()?.shadowOpacity ?? flight.shadowOpacity
-            let fromShadowRadius = flight.presentation()?.shadowRadius ?? flight.shadowRadius
-            let fromShadowOffset = flight.presentation()?.shadowOffset ?? flight.shadowOffset
+            guard let from = fromCaptured ?? captureState() else { return }
 
             // 1) 模型层先写入最终值（禁隐式动画），再从当前可见状态接续显式动画。
             CATransaction.begin()
@@ -240,6 +302,7 @@ extension PosterReturnLayer {
             flight.position = CGPoint(x: end.midX, y: end.midY)
             flight.bounds = endBounds
             image.bounds = endBounds
+            border.bounds = endBounds
             mask.path = endPath
             border.path = endPath
             border.opacity = 0
@@ -247,13 +310,13 @@ extension PosterReturnLayer {
             flight.shadowOpacity = Float(representable.endShadowOpacity)
             flight.shadowRadius = representable.endShadowRadius
             flight.shadowOffset = CGSize(width: 0, height: representable.endShadowY)
-            if image.contents == nil {
+            if image.contents == nil || model?.image !== representable.image {
                 image.contents = representable.image.cgImage
                 image.contentsScale = representable.image.scale
             }
             CATransaction.commit()
 
-            let duration = max(0.05, representable.duration)
+            let duration = max(0.05, requestedDuration)
             let timing = CAMediaTimingFunction(controlPoints: 0.30, 0.12, 0.32, 1)
             let range = Self.preferredRange(representable.frameRate)
             let delegate = AnimationDelegate(sessionID: sessionID, coordinator: self)
@@ -262,75 +325,84 @@ extension PosterReturnLayer {
             // 位置
             addAnimation(
                 flight, key: "position", keyPath: "position",
-                from: NSValue(cgPoint: fromPosition),
+                from: NSValue(cgPoint: from.flightPosition),
                 to: NSValue(cgPoint: CGPoint(x: end.midX, y: end.midY)),
                 duration: duration, timing: timing, range: range, delegate: delegate
             )
             // 容器尺寸（非等比拉伸由内部 aspectFill 裁切消化）
             addAnimation(
                 flight, key: "bounds", keyPath: "bounds",
-                from: NSValue(cgRect: fromBounds),
+                from: NSValue(cgRect: from.flightBounds),
                 to: NSValue(cgRect: endBounds),
                 duration: duration, timing: timing, range: range, delegate: delegate
             )
             addAnimation(
                 image, key: "imageBounds", keyPath: "bounds",
-                from: NSValue(cgRect: fromImageBounds),
+                from: NSValue(cgRect: from.imageBounds),
+                to: NSValue(cgRect: endBounds),
+                duration: duration, timing: timing, range: range, delegate: delegate
+            )
+            addAnimation(
+                border, key: "borderBounds", keyPath: "bounds",
+                from: NSValue(cgRect: from.borderBounds),
                 to: NSValue(cgRect: endBounds),
                 duration: duration, timing: timing, range: range, delegate: delegate
             )
             // 圆角遮罩路径（四角独立半径插值）
             addAnimation(
                 mask, key: "maskPath", keyPath: "path",
-                from: fromMaskPath,
+                from: from.maskPath,
                 to: endPath,
                 duration: duration, timing: timing, range: range, delegate: delegate
             )
             // 描边路径与透明度过渡
             addAnimation(
                 border, key: "borderPath", keyPath: "path",
-                from: fromBorderPath,
+                from: from.borderPath,
                 to: endPath,
                 duration: duration, timing: timing, range: range, delegate: delegate
             )
             addAnimation(
                 border, key: "borderOpacity", keyPath: "opacity",
-                from: NSNumber(value: fromBorderOpacity),
+                from: NSNumber(value: from.borderOpacity),
                 to: NSNumber(value: 0),
                 duration: duration, timing: timing, range: range, delegate: delegate
             )
             // 阴影路径与参数过渡到入口阴影
             addAnimation(
                 flight, key: "shadowPath", keyPath: "shadowPath",
-                from: fromShadowPath,
+                from: from.shadowPath,
                 to: endPath,
                 duration: duration, timing: timing, range: range, delegate: delegate
             )
             addAnimation(
                 flight, key: "shadowOpacity", keyPath: "shadowOpacity",
-                from: NSNumber(value: fromShadowOpacity),
+                from: NSNumber(value: from.shadowOpacity),
                 to: NSNumber(value: Float(representable.endShadowOpacity)),
                 duration: duration, timing: timing, range: range, delegate: delegate
             )
             addAnimation(
                 flight, key: "shadowRadius", keyPath: "shadowRadius",
-                from: NSNumber(value: Double(fromShadowRadius)),
+                from: NSNumber(value: Double(from.shadowRadius)),
                 to: NSNumber(value: Double(representable.endShadowRadius)),
                 duration: duration, timing: timing, range: range, delegate: delegate
             )
             addAnimation(
                 flight, key: "shadowOffset", keyPath: "shadowOffset",
-                from: NSValue(cgSize: fromShadowOffset),
+                from: NSValue(cgSize: from.shadowOffset),
                 to: NSValue(cgSize: CGSize(width: 0, height: representable.endShadowY)),
                 duration: duration, timing: timing, range: range, delegate: delegate
             )
 
             flightActive = true
             completionFired = false
+            flightStartMediaTime = CACurrentMediaTime()
+            flightDuration = duration
             model = Model(
                 sessionID: sessionID,
                 image: representable.image,
                 endRect: end,
+                returnOffset: representable.returnOffset,
                 endRadii: representable.endRadii,
                 duration: representable.duration,
                 frameRate: representable.frameRate,
@@ -340,10 +412,23 @@ extension PosterReturnLayer {
             )
         }
 
-        /// 同会话更新：落点/偏移/圆角/阴影变化时只对进行中的动画重新定靶，不重启、不跳变。
+        /// 同会话更新：
+        /// - 仅 `returnOffset` 变化时直接平移外层 `offsetLayer.position`，不移除也不重启飞行动画。
+        /// - 落点/圆角/阴影/帧率/图片变化时，先捕获 `presentation()` 可见状态再移除旧动画，用剩余时长平滑接续。
         private func retargetIfNeeded(representable: PosterReturnLayer, model: Model) {
-            let newEnd = Self.landingRect(representable: representable)
-            let targetChanged = !newEnd.equalTo(model.endRect)
+            var updatedModel = model
+            if representable.returnOffset != model.returnOffset {
+                CATransaction.begin()
+                CATransaction.setDisableActions(true)
+                offsetLayer?.position = CGPoint(
+                    x: representable.returnOffset.width,
+                    y: representable.returnOffset.height
+                )
+                CATransaction.commit()
+                updatedModel.returnOffset = representable.returnOffset
+            }
+
+            let targetChanged = !representable.endRect.equalTo(model.endRect)
                 || representable.endRadii != model.endRadii
                 || representable.endShadowOpacity != model.endShadowOpacity
                 || representable.endShadowRadius != model.endShadowRadius
@@ -352,14 +437,17 @@ extension PosterReturnLayer {
                 || representable.image !== model.image
 
             guard flightActive, targetChanged else {
-                // 飞行已结束或目标未变：仅同步模型，视图保持静止。
-                self.model = model
+                // 仅偏移变化、飞行已结束或目标未变：不重启飞行动画。
+                self.model = updatedModel
                 return
             }
 
-            // 只清理本层私有动画，从 presentation 可见状态接续。
+            // 必须先捕获 presentation()，再 removeAllAnimations()，否则 presentation 会退化为旧模型终值。
+            let captured = captureState()
+            let elapsed = CACurrentMediaTime() - flightStartMediaTime
+            let remaining = max(0.05, flightDuration - elapsed)
             removeAllAnimations()
-            startFlight(representable: representable)
+            startFlight(representable: representable, fromCaptured: captured, duration: remaining)
         }
 
         private func removeAllAnimations() {
@@ -407,22 +495,21 @@ extension PosterReturnLayer {
 
         // MARK: - 静态工具
 
-        private static func landingRect(representable: PosterReturnLayer) -> CGRect {
-            representable.endRect.offsetBy(dx: representable.returnOffset.width, dy: representable.returnOffset.height)
-        }
-
         private static func preferredRange(_ fps: PosterReturnFrameRate) -> CAFrameRateRange? {
             guard fps.enabled, fps.maximumFPS > 60 else { return nil }
             let max = Float(fps.maximumFPS)
             return CAFrameRateRange(minimum: min(80, max), maximum: max, preferred: max)
         }
 
-        private static let backgroundCGColor: CGColor = UIColor { traits in
-            traits.userInterfaceStyle == .dark ? UIColor(hex: 0x0D0C0B) : UIColor(hex: 0xF3EEE5)
-        }.cgColor
+        private static func backgroundCGColor(for traits: UITraitCollection) -> CGColor {
+            let color = traits.userInterfaceStyle == .dark ? UIColor(hex: 0x0D0C0B) : UIColor(hex: 0xF3EEE5)
+            return color.cgColor
+        }
 
-        /// 四角独立半径的连续包围圆角路径（标准圆弧；半径 0 的角退化为直角）。
+        /// 四角独立半径的圆角路径：固定拓扑（move + 4×(line + curve) + close），
+        /// 保证圆角与票根直角（半径 0）之间在 CAShapeLayer.path 上平滑插值无跳变。
         fileprivate static func roundedPath(bounds: CGRect, radii: RectangleCornerRadii) -> CGPath {
+            let k: CGFloat = 0.5522847498
             let tl = clamp(radii.topLeading, in: bounds)
             let tr = clamp(radii.topTrailing, in: bounds)
             let bl = clamp(radii.bottomLeading, in: bounds)
@@ -435,34 +522,39 @@ extension PosterReturnLayer {
 
             let path = CGMutablePath()
             path.move(to: CGPoint(x: x + tl, y: y))
+
+            // Top edge + top-right corner
             path.addLine(to: CGPoint(x: x + w - tr, y: y))
-            if tr > 0 {
-                path.addArc(center: CGPoint(x: x + w - tr, y: y + tr), radius: tr,
-                            startAngle: -.pi / 2, endAngle: 0, clockwise: false)
-            } else {
-                path.addLine(to: CGPoint(x: x + w, y: y))
-            }
+            path.addCurve(
+                to: CGPoint(x: x + w, y: y + tr),
+                control1: CGPoint(x: x + w - tr + tr * k, y: y),
+                control2: CGPoint(x: x + w, y: y + tr - tr * k)
+            )
+
+            // Right edge + bottom-right corner
             path.addLine(to: CGPoint(x: x + w, y: y + h - br))
-            if br > 0 {
-                path.addArc(center: CGPoint(x: x + w - br, y: y + h - br), radius: br,
-                            startAngle: 0, endAngle: .pi / 2, clockwise: false)
-            } else {
-                path.addLine(to: CGPoint(x: x + w, y: y + h))
-            }
+            path.addCurve(
+                to: CGPoint(x: x + w - br, y: y + h),
+                control1: CGPoint(x: x + w, y: y + h - br + br * k),
+                control2: CGPoint(x: x + w - br + br * k, y: y + h)
+            )
+
+            // Bottom edge + bottom-left corner
             path.addLine(to: CGPoint(x: x + bl, y: y + h))
-            if bl > 0 {
-                path.addArc(center: CGPoint(x: x + bl, y: y + h - bl), radius: bl,
-                            startAngle: .pi / 2, endAngle: .pi, clockwise: false)
-            } else {
-                path.addLine(to: CGPoint(x: x, y: y + h))
-            }
+            path.addCurve(
+                to: CGPoint(x: x, y: y + h - bl),
+                control1: CGPoint(x: x + bl - bl * k, y: y + h),
+                control2: CGPoint(x: x, y: y + h - bl + bl * k)
+            )
+
+            // Left edge + top-left corner
             path.addLine(to: CGPoint(x: x, y: y + tl))
-            if tl > 0 {
-                path.addArc(center: CGPoint(x: x + tl, y: y + tl), radius: tl,
-                            startAngle: .pi, endAngle: 3 * .pi / 2, clockwise: false)
-            } else {
-                path.addLine(to: CGPoint(x: x, y: y))
-            }
+            path.addCurve(
+                to: CGPoint(x: x + tl, y: y),
+                control1: CGPoint(x: x, y: y + tl - tl * k),
+                control2: CGPoint(x: x + tl - tl * k, y: y)
+            )
+
             path.closeSubpath()
             return path
         }
