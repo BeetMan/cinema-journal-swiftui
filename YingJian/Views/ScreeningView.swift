@@ -17,8 +17,10 @@ struct Screening: Identifiable {
 @Observable
 private final class CoverFlowSpring {
     private(set) var position: CGFloat
+    private(set) var centeredIndex: Int
     private(set) var isAnimating = false
 
+    @ObservationIgnored private var maxIndex: Int
     @ObservationIgnored private var velocity: CGFloat = 0
     @ObservationIgnored private var target: CGFloat
     @ObservationIgnored private var stiffness: CGFloat = 180
@@ -40,9 +42,25 @@ private final class CoverFlowSpring {
         }
     }
 
-    init(initial: CGFloat) {
-        self.position = initial
-        self.target = initial
+    init(initial: Int, count: Int) {
+        let maxIdx = max(count - 1, 0)
+        let clamped = max(0, min(initial, maxIdx))
+        self.maxIndex = maxIdx
+        self.position = CGFloat(clamped)
+        self.target = CGFloat(clamped)
+        self.centeredIndex = clamped
+    }
+
+    func updateCount(_ count: Int) {
+        maxIndex = max(count - 1, 0)
+        syncCenteredIndex()
+    }
+
+    private func syncCenteredIndex() {
+        let next = maxIndex > 0 ? min(max(Int(position.rounded()), 0), maxIndex) : 0
+        if next != centeredIndex {
+            centeredIndex = next
+        }
     }
 
     func snap(to value: CGFloat) {
@@ -50,6 +68,7 @@ private final class CoverFlowSpring {
         position = value
         target = value
         velocity = 0
+        syncCenteredIndex()
     }
 
     func drag(to value: CGFloat) {
@@ -57,6 +76,7 @@ private final class CoverFlowSpring {
         position = value
         target = value
         velocity = 0
+        syncCenteredIndex()
     }
 
     func animate(
@@ -128,8 +148,11 @@ private final class CoverFlowSpring {
         if abs(position - target) < 0.0015 && abs(velocity) < 0.015 {
             position = target
             velocity = 0
+            syncCenteredIndex()
             stop()
+            return
         }
+        syncCenteredIndex()
     }
 
     func stop() {
@@ -204,19 +227,14 @@ struct ScreeningView: View {
             initialIndex = start
         }
         _index = State(initialValue: initialIndex)
-        _spring = State(initialValue: CoverFlowSpring(initial: CGFloat(initialIndex)))
+        _spring = State(initialValue: CoverFlowSpring(initial: initialIndex, count: records.count))
         _shuffled = State(initialValue: screening.shuffled)
     }
 
-    /// 当前舞台连续位置（拖拽、快拖与弹簧回弹实时连续变化）
-    private var activePosition: CGFloat {
-        spring.position
-    }
-
-    /// 离舞台中央最近的索引（用于背景氛围与底部字幕实时跟随）
+    /// 离舞台中央最近的索引（仅在跨越卡片边界时变化，避免逐帧重建整页）
     private var centeredIndex: Int {
         guard !order.isEmpty else { return 0 }
-        return min(max(Int(spring.position.rounded()), 0), order.count - 1)
+        return min(max(spring.centeredIndex, 0), order.count - 1)
     }
 
     private var current: MovieRecord? {
@@ -304,11 +322,11 @@ struct ScreeningView: View {
             let size = geo.size
             let landscape = size.width > size.height
             let posterSize = cardSize(for: size, landscape: landscape)
-            let visibleRadius = landscape ? 5 : 3
+            let visibleRadius = landscape ? 3 : 2
             let library = store.library
             let center = centeredIndex
-            let low = max(0, center - visibleRadius - 1)
-            let high = min(order.count - 1, center + visibleRadius + 1)
+            let low = max(0, center - visibleRadius)
+            let high = min(order.count - 1, center + visibleRadius)
             let visibleItems: [VisibleEntry] = low <= high
                 ? (low...high).map { VisibleEntry(offset: $0, record: order[$0]) }
                 : []
@@ -330,21 +348,41 @@ struct ScreeningView: View {
                 }
                 .animation(.easeInOut(duration: 0.34), value: current?.id)
 
+                // 静态暗场与暗角遮罩常驻单层，避免切卡时在主线程重复光栅化全屏 RadialGradient / LinearGradient
+                CoverFlowBackdropScrim(size: size)
+                    .equatable()
+
                 // 以无控制面板为前提在整块屏幕内垂直居中，控制栏仅临时悬浮于上层
                 VStack(spacing: 0) {
                     Spacer(minLength: 0)
 
-                    // 3D 透视封面流区域（海报 + 地板倒影；由 CoverFlowSpring 逐帧驱动）
+                    // 3D 透视封面流区域：逐帧 position 读取隔离在 CoverFlowCardSlot 内，卡片本体走 Equatable 跳过重绘
                     ZStack {
                         ForEach(visibleItems, id: \.record.id) { entry in
-                            let delta = CGFloat(entry.offset) - activePosition
-                            coverFlowItem(
-                                record: entry.record,
-                                delta: delta,
+                            let record = entry.record
+                            let match = library.poster(for: record)
+                            let flipAngle: Double = (entry.offset == index && isFlipped) ? 180 : 0
+                            CoverFlowCardSlot(
+                                spring: spring,
                                 itemIndex: entry.offset,
                                 posterSize: posterSize,
                                 visibleRadius: CGFloat(visibleRadius),
-                                library: library
+                                reduceMotion: reduceMotion,
+                                onTap: {
+                                    if entry.offset == centeredIndex && !isDragging && !spring.isAnimating {
+                                        toggleFlip()
+                                    } else {
+                                        jump(to: entry.offset)
+                                    }
+                                },
+                                face: CoverFlowCardFace(
+                                    record: record,
+                                    match: match,
+                                    ordinal: library.ordinal(of: record.id),
+                                    yearOrdinal: library.yearOrdinal(of: record.id),
+                                    size: posterSize,
+                                    flipAngle: flipAngle
+                                )
                             )
                         }
                     }
@@ -383,72 +421,6 @@ struct ScreeningView: View {
             .gesture(stageDragGesture(posterWidth: posterSize.width))
         }
         .ignoresSafeArea()
-    }
-
-    @ViewBuilder
-    private func coverFlowItem(
-        record: MovieRecord,
-        delta: CGFloat,
-        itemIndex: Int,
-        posterSize: CGSize,
-        visibleRadius: CGFloat,
-        library: Library
-    ) -> some View {
-        let absD = abs(delta)
-        let sign: CGFloat = delta >= 0 ? 1 : -1
-        let t = min(absD, 1)
-        let smoothT = t * t * (3 - 2 * t)
-        let centerFactor = max(0, 1 - t)
-
-        // 经典 Cover Flow 几何：中央正面居中，两侧对称向内倾角并紧密翼展排开
-        let angle: Double = reduceMotion ? 0 : Double(-sign * 56 * smoothT)
-        let shoulder = posterSize.width * 0.72
-        let wingStep = posterSize.width * 0.30
-        let xOffset: CGFloat = if absD <= 1 {
-            sign * shoulder * (t * (1.4 - 0.4 * t))
-        } else {
-            sign * (shoulder + (absD - 1) * wingStep)
-        }
-        let scale: CGFloat = if absD <= 1 {
-            1.0 - 0.20 * smoothT
-        } else {
-            max(0.64, 0.80 - (absD - 1) * 0.035)
-        }
-        let dimAmount = min(0.66, smoothT * 0.28 + max(0, absD - 1) * 0.10)
-        let edgeFade = absD > visibleRadius - 0.85
-            ? max(0, 1 - (absD - (visibleRadius - 0.85)) / 0.85)
-            : 1.0
-
-        let match = library.poster(for: record)
-        let flipAngle: Double = (itemIndex == index && isFlipped) ? 180 : 0
-
-        CoverFlowCard(
-            record: record,
-            match: match,
-            ordinal: library.ordinal(of: record.id),
-            yearOrdinal: library.yearOrdinal(of: record.id),
-            size: posterSize,
-            flipAngle: flipAngle,
-            dimAmount: dimAmount,
-            centerFactor: centerFactor
-        )
-        .rotation3DEffect(
-            .degrees(angle),
-            axis: (x: 0, y: 1, z: 0),
-            anchor: .center,
-            perspective: 0.42
-        )
-        .scaleEffect(scale)
-        .offset(x: xOffset)
-        .opacity(edgeFade)
-        .zIndex(100 - Double(absD))
-        .onTapGesture {
-            if itemIndex == centeredIndex && !isDragging && !spring.isAnimating {
-                toggleFlip()
-            } else {
-                jump(to: itemIndex)
-            }
-        }
     }
 
     private func cardSize(for size: CGSize, landscape: Bool) -> CGSize {
@@ -558,9 +530,9 @@ struct ScreeningView: View {
             // 底部控制条与快拖滑块：忽略横向安全区，真正居中于整块物理屏幕
             VStack(spacing: 6) {
                 // 经典 Cover Flow 底部快速定位滑块（按住左右拖可高速扫过整年/全部片单）
-                if order.count > 1 {
+                if order.count > 1 && controlsVisible {
                     CoverFlowScrubber(
-                        position: activePosition,
+                        spring: spring,
                         count: order.count,
                         isScrubbing: scrubPosition != nil,
                         onScrub: { newPos in
@@ -712,6 +684,7 @@ struct ScreeningView: View {
             order = screening.records
             index = order.firstIndex { $0.id == record.id } ?? 0
         }
+        spring.updateCount(order.count)
         spring.snap(to: CGFloat(index))
         wrapToken += 1
     }
@@ -726,7 +699,7 @@ struct ScreeningView: View {
         prefetchTask?.cancel()
         guard !order.isEmpty else { return }
         let library = store.library
-        let offsets = [0, 1, -1, 2, -2, 3, -3]
+        let offsets = [0, 1, -1, 2, -2]
         var targets: [(offset: Int, path: String)] = []
         for delta in offsets {
             let idx = center + delta
@@ -740,8 +713,8 @@ struct ScreeningView: View {
             guard !Task.isCancelled else { return }
             for target in targets {
                 guard !Task.isCancelled else { return }
-                if let w780 = PosterLoader.url(target.path, size: "w780") {
-                    await PosterLoader.shared.prefetch(w780)
+                if let w500 = PosterLoader.url(target.path, size: "w500") {
+                    await PosterLoader.shared.prefetch(w500)
                 }
                 guard !Task.isCancelled else { return }
                 if let w342 = PosterLoader.url(target.path, size: "w342"),
@@ -749,7 +722,7 @@ struct ScreeningView: View {
                     await PosterLoader.shared.prefetch(w342)
                 }
                 guard !Task.isCancelled else { return }
-                if abs(target.offset) <= 2 {
+                if abs(target.offset) <= 1 {
                     _ = await PosterLoader.shared.loadBlurredBackdrop(for: target.path, source: nil)
                 }
             }
@@ -790,22 +763,6 @@ private struct CoverFlowBackdrop: View {
         .frame(width: size.width, height: size.height)
         .clipped()
         .scaleEffect(1.16)
-        .overlay(Color.black.opacity(0.58))
-        .overlay(
-            LinearGradient(
-                colors: [.black.opacity(0.35), .clear, .black.opacity(0.86)],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-        )
-        .overlay(
-            RadialGradient(
-                colors: [.clear, .black.opacity(0.55)],
-                center: .center,
-                startRadius: min(size.width, size.height) * 0.22,
-                endRadius: max(size.width, size.height) * 0.78
-            )
-        )
         .task(id: match?.poster) {
             guard blurredImage == nil, let path = match?.poster else { return }
             let src = PosterLoader.shared.bestCachedImage(for: path)
@@ -815,17 +772,109 @@ private struct CoverFlowBackdrop: View {
     }
 }
 
-// MARK: - 单张可 3D 翻面的海报卡片（含地板镜面倒影）
+/// 放映舞台常驻暗场压暗与暗角遮罩（仅在尺寸变化时光栅化一次，切卡零 CPU 开销）
+private struct CoverFlowBackdropScrim: View, Equatable {
+    let size: CGSize
 
-private struct CoverFlowCard: View {
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.58)
+            LinearGradient(
+                colors: [.black.opacity(0.35), .clear, .black.opacity(0.86)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            RadialGradient(
+                colors: [.clear, .black.opacity(0.55)],
+                center: .center,
+                startRadius: min(size.width, size.height) * 0.22,
+                endRadius: max(size.width, size.height) * 0.78
+            )
+        }
+        .frame(width: size.width, height: size.height)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - 逐帧位置槽位（仅在自身层读 spring.position，卡片本体通过 Equatable 零重建）
+
+private struct CoverFlowCardSlot: View {
+    let spring: CoverFlowSpring
+    let itemIndex: Int
+    let posterSize: CGSize
+    let visibleRadius: CGFloat
+    let reduceMotion: Bool
+    let onTap: () -> Void
+    let face: CoverFlowCardFace
+
+    var body: some View {
+        let delta = CGFloat(itemIndex) - spring.position
+        let absD = abs(delta)
+        let sign: CGFloat = delta >= 0 ? 1 : -1
+        let t = min(absD, 1)
+        let smoothT = t * t * (3 - 2 * t)
+
+        // 经典 Cover Flow 几何：中央正面居中，两侧对称向内倾角并紧密翼展排开
+        let angle: Double = reduceMotion ? 0 : Double(-sign * 56 * smoothT)
+        let shoulder = posterSize.width * 0.72
+        let wingStep = posterSize.width * 0.30
+        let xOffset: CGFloat = if absD <= 1 {
+            sign * shoulder * (t * (1.4 - 0.4 * t))
+        } else {
+            sign * (shoulder + (absD - 1) * wingStep)
+        }
+        let scale: CGFloat = if absD <= 1 {
+            1.0 - 0.20 * smoothT
+        } else {
+            max(0.64, 0.80 - (absD - 1) * 0.035)
+        }
+        let dimAmount = min(0.66, smoothT * 0.28 + max(0, absD - 1) * 0.10)
+        let edgeFade = absD > visibleRadius - 0.65
+            ? max(0, 1 - (absD - (visibleRadius - 0.65)) / 0.65)
+            : 1.0
+
+        face
+            .equatable()
+            .overlay(alignment: .top) {
+                if dimAmount > 0.001 {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(Color.black.opacity(dimAmount))
+                        .frame(width: posterSize.width, height: posterSize.height)
+                        .allowsHitTesting(false)
+                }
+            }
+            .rotation3DEffect(
+                .degrees(angle),
+                axis: (x: 0, y: 1, z: 0),
+                anchor: .center,
+                perspective: 0.42
+            )
+            .scaleEffect(scale)
+            .offset(x: xOffset)
+            .opacity(edgeFade)
+            .zIndex(100 - Double(absD))
+            .onTapGesture(perform: onTap)
+    }
+}
+
+// MARK: - 单张静态可 3D 翻面的海报卡片（含零离屏阴影与轻量镜面地板倒影）
+
+private struct CoverFlowCardFace: View, Equatable {
     let record: MovieRecord
     let match: PosterMatch?
     let ordinal: Int?
     let yearOrdinal: Int?
     let size: CGSize
     let flipAngle: Double
-    let dimAmount: CGFloat
-    let centerFactor: CGFloat
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.record == rhs.record &&
+        lhs.match == rhs.match &&
+        lhs.ordinal == rhs.ordinal &&
+        lhs.yearOrdinal == rhs.yearOrdinal &&
+        lhs.size == rhs.size &&
+        lhs.flipAngle == rhs.flipAngle
+    }
 
     var body: some View {
         let reflectionHeight = (size.height * 0.22).rounded()
@@ -842,33 +891,29 @@ private struct CoverFlowCard: View {
                 )
             }
             .frame(width: size.width, height: size.height)
-            .overlay {
-                if dimAmount > 0.001 {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .fill(Color.black.opacity(dimAmount))
-                        .allowsHitTesting(false)
-                }
+            .background {
+                ShadowPathBackground(cornerRadius: 14, opacity: 0.56, radius: 22, y: 14)
             }
-            .shadow(
-                color: .black.opacity(0.45 + 0.23 * centerFactor),
-                radius: 16 + 16 * centerFactor,
-                y: 10 + 8 * centerFactor
-            )
 
-            // 经典 Cover Flow 镜面地板倒影：背面使用轻量静态暗面，避免倒影里嵌套 ScrollView
-            FlippableCard(angle: flipAngle) {
-                posterFront
-            } back: {
-                reflectionBack
+            // 经典 Cover Flow 镜面地板倒影：使用小图 w342 + 静态渐隐遮罩，零实时模糊
+            Group {
+                if flipAngle > 0.01 {
+                    FlippableCard(angle: flipAngle) {
+                        reflectionFront
+                    } back: {
+                        reflectionBack
+                    }
+                } else {
+                    reflectionFront
+                }
             }
             .frame(width: size.width, height: size.height)
             .scaleEffect(x: 1, y: -1)
             .frame(width: size.width, height: reflectionHeight, alignment: .top)
             .clipped()
-            .blur(radius: 1.5)
             .mask {
                 LinearGradient(
-                    colors: [.white.opacity(0.16 + 0.12 * centerFactor), .clear],
+                    colors: [.white.opacity(0.24), .clear],
                     startPoint: .top,
                     endPoint: .bottom
                 )
@@ -878,16 +923,26 @@ private struct CoverFlowCard: View {
     }
 
     private var posterFront: some View {
-        Color.clear
+        let posterSizeTag = size.width > 280 ? "w780" : "w500"
+        return Color.clear
             .frame(width: size.width, height: size.height)
             .overlay {
-                PosterArt(path: match?.poster, title: record.title, size: "w780")
+                PosterArt(path: match?.poster, title: record.title, size: posterSizeTag)
             }
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(.white.opacity(0.12 + 0.10 * centerFactor), lineWidth: 1)
+                    .strokeBorder(.white.opacity(0.16), lineWidth: 1)
             )
+    }
+
+    private var reflectionFront: some View {
+        Color.clear
+            .frame(width: size.width, height: size.height)
+            .overlay {
+                PosterArt(path: match?.poster, title: record.title, size: "w342")
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var reflectionBack: some View {
@@ -1123,7 +1178,7 @@ private struct CoverFlowCaption: View {
 // MARK: - 经典 Cover Flow 底部快速穿梭滑块
 
 private struct CoverFlowScrubber: View {
-    let position: CGFloat
+    let spring: CoverFlowSpring
     let count: Int
     let isScrubbing: Bool
     let onScrub: (CGFloat) -> Void
@@ -1134,7 +1189,7 @@ private struct CoverFlowScrubber: View {
             let width = max(geo.size.width, 1)
             let thumbW: CGFloat = isScrubbing ? 30 : 22
             let trackSpan = max(width - thumbW, 1)
-            let fraction = count > 1 ? min(max(position / CGFloat(count - 1), 0), 1) : 0
+            let fraction = count > 1 ? min(max(spring.position / CGFloat(count - 1), 0), 1) : 0
 
             ZStack(alignment: .leading) {
                 Capsule()
@@ -1144,7 +1199,6 @@ private struct CoverFlowScrubber: View {
                 Capsule()
                     .fill(Palette.amber.opacity(0.9))
                     .frame(width: thumbW, height: isScrubbing ? 6.5 : 5)
-                    .shadow(color: Palette.amber.opacity(0.45), radius: isScrubbing ? 8 : 3)
                     .offset(x: trackSpan * fraction)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
