@@ -93,6 +93,7 @@ extension PosterReturnLayer {
         private var maskLayer: CAShapeLayer?
         private var borderLayer: CAShapeLayer?
         private var usesMask = false
+        private var isResettingAnimations = false
         private var delegates: Set<AnimationDelegate> = []
         private var model: Model?
         private var flightActive = false
@@ -168,7 +169,9 @@ extension PosterReturnLayer {
         }
 
         fileprivate func teardown(view: ContainerView) {
+            isResettingAnimations = true
             removeAllAnimations()
+            isResettingAnimations = false
             offsetLayer?.removeFromSuperlayer()
             offsetLayer = nil
             flightLayer = nil
@@ -374,7 +377,7 @@ extension PosterReturnLayer {
             let delegate = AnimationDelegate(sessionID: sessionID, coordinator: self)
             delegates.insert(delegate)
 
-            // 位置
+            // 位置（唯一驱动完成回调的主动画）
             addAnimation(
                 flight, key: "position", keyPath: "position",
                 from: NSValue(cgPoint: from.flightPosition),
@@ -386,13 +389,13 @@ extension PosterReturnLayer {
                 flight, key: "bounds", keyPath: "bounds",
                 from: NSValue(cgRect: from.flightBounds),
                 to: NSValue(cgRect: endBounds),
-                duration: duration, timing: timing, range: range, delegate: delegate
+                duration: duration, timing: timing, range: range, delegate: nil
             )
             addAnimation(
                 image, key: "imageBounds", keyPath: "bounds",
                 from: NSValue(cgRect: from.imageBounds),
                 to: NSValue(cgRect: endBounds),
-                duration: duration, timing: timing, range: range, delegate: delegate
+                duration: duration, timing: timing, range: range, delegate: nil
             )
             if usesMask, let mask = maskLayer, let border = borderLayer {
                 let fallbackRadii = RectangleCornerRadii(
@@ -416,27 +419,27 @@ extension PosterReturnLayer {
                     border, key: "borderBounds", keyPath: "bounds",
                     from: NSValue(cgRect: fromBorderBounds),
                     to: NSValue(cgRect: endBounds),
-                    duration: duration, timing: timing, range: range, delegate: delegate
+                    duration: duration, timing: timing, range: range, delegate: nil
                 )
                 // 圆角遮罩路径（四角独立半径插值）
                 addAnimation(
                     mask, key: "maskPath", keyPath: "path",
                     from: fromMaskPath,
                     to: endPath,
-                    duration: duration, timing: timing, range: range, delegate: delegate
+                    duration: duration, timing: timing, range: range, delegate: nil
                 )
                 // 描边路径与透明度过渡
                 addAnimation(
                     border, key: "borderPath", keyPath: "path",
                     from: fromBorderPath,
                     to: endPath,
-                    duration: duration, timing: timing, range: range, delegate: delegate
+                    duration: duration, timing: timing, range: range, delegate: nil
                 )
                 addAnimation(
                     border, key: "borderOpacity", keyPath: "opacity",
                     from: NSNumber(value: fromBorderOpacity),
                     to: NSNumber(value: 0),
-                    duration: duration, timing: timing, range: range, delegate: delegate
+                    duration: duration, timing: timing, range: range, delegate: nil
                 )
             } else {
                 // 对称圆角快路径：原生连续圆角与边框动画，避免 CAShapeLayer mask 离屏 pass。
@@ -454,13 +457,13 @@ extension PosterReturnLayer {
                     image, key: "cornerRadius", keyPath: "cornerRadius",
                     from: NSNumber(value: Double(fromRadius)),
                     to: NSNumber(value: Double(endRadius)),
-                    duration: duration, timing: timing, range: range, delegate: delegate
+                    duration: duration, timing: timing, range: range, delegate: nil
                 )
                 addAnimation(
                     image, key: "borderColor", keyPath: "borderColor",
                     from: fromBorderColor,
                     to: endBorderColor,
-                    duration: duration, timing: timing, range: range, delegate: delegate
+                    duration: duration, timing: timing, range: range, delegate: nil
                 )
             }
             // 阴影路径与参数过渡到入口阴影
@@ -468,25 +471,25 @@ extension PosterReturnLayer {
                 flight, key: "shadowPath", keyPath: "shadowPath",
                 from: from.shadowPath,
                 to: endPath,
-                duration: duration, timing: timing, range: range, delegate: delegate
+                duration: duration, timing: timing, range: range, delegate: nil
             )
             addAnimation(
                 flight, key: "shadowOpacity", keyPath: "shadowOpacity",
                 from: NSNumber(value: from.shadowOpacity),
                 to: NSNumber(value: Float(representable.endShadowOpacity)),
-                duration: duration, timing: timing, range: range, delegate: delegate
+                duration: duration, timing: timing, range: range, delegate: nil
             )
             addAnimation(
                 flight, key: "shadowRadius", keyPath: "shadowRadius",
                 from: NSNumber(value: Double(from.shadowRadius)),
                 to: NSNumber(value: Double(representable.endShadowRadius)),
-                duration: duration, timing: timing, range: range, delegate: delegate
+                duration: duration, timing: timing, range: range, delegate: nil
             )
             addAnimation(
                 flight, key: "shadowOffset", keyPath: "shadowOffset",
                 from: NSValue(cgSize: from.shadowOffset),
                 to: NSValue(cgSize: CGSize(width: 0, height: representable.endShadowY)),
-                duration: duration, timing: timing, range: range, delegate: delegate
+                duration: duration, timing: timing, range: range, delegate: nil
             )
 
             flightActive = true
@@ -541,7 +544,9 @@ extension PosterReturnLayer {
             let captured = captureState()
             let elapsed = CACurrentMediaTime() - flightStartMediaTime
             let remaining = max(0.05, flightDuration - elapsed)
+            isResettingAnimations = true
             removeAllAnimations()
+            isResettingAnimations = false
             let nextUsesMask = Self.uniformRadius(of: representable.endRadii) == nil
                 || (Self.uniformRadius(of: representable.startRadii) == nil && usesMask)
             if nextUsesMask != usesMask {
@@ -569,7 +574,7 @@ extension PosterReturnLayer {
             duration: CFTimeInterval,
             timing: CAMediaTimingFunction,
             range: CAFrameRateRange?,
-            delegate: AnimationDelegate
+            delegate: AnimationDelegate?
         ) {
             let anim = CABasicAnimation(keyPath: keyPath)
             if let from { anim.fromValue = from }
@@ -587,7 +592,8 @@ extension PosterReturnLayer {
 
         fileprivate func delegateStopped(_ delegate: AnimationDelegate, finished: Bool) {
             delegates.remove(delegate)
-            guard finished, !completionFired, delegate.sessionID == sessionID else { return }
+            // 非主动重置/销毁时的系统取消（如切后台、图层重挂）也必须收尾，避免浮层永久悬空。
+            guard !isResettingAnimations, !completionFired, delegate.sessionID == sessionID else { return }
             completionFired = true
             flightActive = false
             DispatchQueue.main.async { [weak self] in
