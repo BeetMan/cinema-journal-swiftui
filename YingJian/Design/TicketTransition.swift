@@ -130,6 +130,9 @@ final class TicketTransitionController {
 
     private(set) var dismissFlight: DismissFlight?
     private(set) var returnOffset: CGSize = .zero
+    private(set) var hiddenHomeSlot: HomePosterSlot?
+    private(set) var hiddenWholeTicketSlot: HomePosterSlot?
+    private(set) var hiddenDetailRecordID: String?
 
     /// 当前详情页纵向 ScrollView 是否在最顶部（供 UIKit 下滑手势判断何时接管）
     var detailScrollAtTop = true
@@ -165,18 +168,30 @@ final class TicketTransitionController {
 
     /// 票根撕开进入阶段隐藏整张票根卡片（由撕票层接管）；退出飞回时保留票纸，仅隐藏封面位
     func hidesWholeTicketCard(at slot: HomePosterSlot) -> Bool {
-        guard let session, showsEntryOverlay else { return false }
-        return session.origin.isTicket && session.origin.slot == slot
+        hiddenWholeTicketSlot == slot
     }
 
     func hidesHomePoster(at slot: HomePosterSlot) -> Bool {
-        if showsEntryOverlay { return session?.origin.slot == slot }
-        return (isClosing ? dismissFlight?.endTarget.slot : dragSlot) == slot
+        hiddenHomeSlot == slot
     }
 
     func hidesDetailPoster(for recordID: String) -> Bool {
-        if showsEntryOverlay { return session?.record.id == recordID }
-        return dismissFlight?.record.id == recordID
+        hiddenDetailRecordID == recordID
+    }
+
+    /// 按当前会话/阶段/落点去重更新隐藏状态，避免松手返回同影片时让海报墙全部格子失效。
+    private func syncHiddenSlots() {
+        let nextWholeTicket: HomePosterSlot? = (showsEntryOverlay && session?.origin.isTicket == true)
+            ? session?.origin.slot : nil
+        let nextHome: HomePosterSlot? = showsEntryOverlay
+            ? session?.origin.slot
+            : (isClosing ? dismissFlight?.endTarget.slot : dragSlot)
+        let nextDetail: String? = showsEntryOverlay
+            ? session?.record.id
+            : dismissFlight?.record.id
+        if hiddenWholeTicketSlot != nextWholeTicket { hiddenWholeTicketSlot = nextWholeTicket }
+        if hiddenHomeSlot != nextHome { hiddenHomeSlot = nextHome }
+        if hiddenDetailRecordID != nextDetail { hiddenDetailRecordID = nextDetail }
     }
 
     // MARK: - 坐标登记
@@ -252,6 +267,7 @@ final class TicketTransitionController {
             ordinal: ordinal,
             cachedPoster: PosterLoader.shared.bestCachedImage(for: match?.poster)
         )
+        syncHiddenSlots()
 
         // 兜底：若横向分页器在 120ms 内未上报屏内坐标，仍用预计算坐标启动，绝不卡死
         alignmentFallbackTask = Task { [weak self] in
@@ -287,6 +303,7 @@ final class TicketTransitionController {
         withTransaction(tx) {
             enterLaunched = true
             phase = .presented
+            syncHiddenSlots()
         }
     }
 
@@ -296,6 +313,7 @@ final class TicketTransitionController {
         // 只在起手和回弹时切换首页封面和高刷请求。
         guard wasMoving != (next.progress > 0) else { return }
         dragSlot = next.progress > 0 ? landing(for: recordID)?.target.slot : nil
+        syncHiddenSlots()
         updateDetailRefresh()
     }
 
@@ -326,6 +344,7 @@ final class TicketTransitionController {
                 self.session?.origin = target
             }
             phase = .reversing
+            syncHiddenSlots()
             return
         }
 
@@ -343,6 +362,7 @@ final class TicketTransitionController {
             )
         }
         phase = .dismissing
+        syncHiddenSlots()
     }
 
     private func resetMotion() {
@@ -366,6 +386,7 @@ final class TicketTransitionController {
         withTransaction(tx) {
             session = nil
             resetMotion()
+            syncHiddenSlots()
         }
     }
 

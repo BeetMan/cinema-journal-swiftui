@@ -394,13 +394,14 @@ struct PosterTile: View {
     var homeTransition: TicketTransitionController?
 
     var body: some View {
+        let posterShape = RoundedRectangle(cornerRadius: 9, style: .continuous)
         VStack(alignment: .leading, spacing: 8) {
             Color.clear
                 .aspectRatio(2 / 3, contentMode: .fit)
                 .overlay { PosterArt(path: match?.poster, title: record.title) }
-                .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .clipShape(posterShape)
                 .overlay {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    posterShape
                         .strokeBorder(Palette.hairline, lineWidth: 0.5)
                 }
                 // 放右上角：文字海报的片名从左上角开始排
@@ -415,7 +416,11 @@ struct PosterTile: View {
                             .padding(6)
                     }
                 }
-                .shadow(color: .black.opacity(0.16), radius: 10, y: 5)
+                .background {
+                    posterShape
+                        .fill(Palette.background)
+                        .shadow(color: .black.opacity(0.16), radius: 10, y: 5)
+                }
                 .modifier(HomePosterAnchor(controller: homeTransition, slot: .list(record.id), kind: .poster(radius: 9)))
                 .zoomSource(sourceID, in: zoom)
 

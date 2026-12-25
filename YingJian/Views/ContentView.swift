@@ -389,7 +389,6 @@ private struct HomeDimmer: View {
 // MARK: - 底部独立添加按钮（FAB）
 
 private struct AddRecordFAB: View {
-    @Environment(TicketTransitionController.self) private var ticketTransition
     var diameter: CGFloat = 56
     let onAdd: () -> Void
     let onPickPhoto: () -> Void
@@ -399,7 +398,6 @@ private struct AddRecordFAB: View {
     @State private var tapCount = 0
 
     var body: some View {
-        let hidden = ticketTransition.blocksHomeInteraction
         Button {
             tapCount += 1
             onAdd()
@@ -439,9 +437,20 @@ private struct AddRecordFAB: View {
         .sensoryFeedback(.impact(flexibility: .soft), trigger: tapCount)
         .accessibilityLabel("新增记录")
         .accessibilityHint("长按可直接识票或扫描纸质票")
-        .opacity(hidden ? 0 : 1)
-        .allowsHitTesting(!hidden)
-        .accessibilityHidden(hidden)
+        .modifier(FABTransitionVisibility())
+    }
+}
+
+/// 隔离转场显隐状态读取，避免松手帧重建 FAB 按钮、渐变与菜单。
+private struct FABTransitionVisibility: ViewModifier {
+    @Environment(TicketTransitionController.self) private var ticketTransition
+
+    func body(content: Content) -> some View {
+        let hidden = ticketTransition.blocksHomeInteraction
+        content
+            .opacity(hidden ? 0 : 1)
+            .allowsHitTesting(!hidden)
+            .accessibilityHidden(hidden)
     }
 }
 

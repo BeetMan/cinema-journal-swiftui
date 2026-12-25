@@ -17,9 +17,6 @@ struct HeroCarousel: View {
     var onRefresh: (() -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.isScrollEnabled) private var scrollEnabled
-    @Environment(\.heroAutoplayPaused) private var autoplayPaused
-    @Environment(TicketTransitionController.self) private var transition
     @State private var current: String?
     @State private var visible = false
     @State private var interacting = false
@@ -27,12 +24,6 @@ struct HeroCarousel: View {
     @State private var refreshSpin: Double = 0
 
     private let interval: Double = 7
-
-    private struct TimerKey: Equatable {
-        let current: String?
-        let paused: Bool
-        let count: Int
-    }
 
     private var currentIndex: Int {
         items.firstIndex { $0.id == current } ?? 0
@@ -48,8 +39,7 @@ struct HeroCarousel: View {
     }
 
     private func carousel(visible: Bool) -> some View {
-        // 返回时手势已经放行，自动换页要等海报落位再重新计时。
-        let paused = !visible || autoplayPaused || transition.isActive || interacting || !scrollEnabled || reduceMotion
+        let cardShape = RoundedRectangle(cornerRadius: compact ? 22 : 24, style: .continuous)
         return ScrollViewReader { proxy in
             pages
                 // 转屏、折叠后页宽变了，滚动位置会错开一截，重新对齐到当前页
@@ -70,29 +60,30 @@ struct HeroCarousel: View {
                 }
         }
         .frame(height: height)
-        .clipShape(RoundedRectangle(cornerRadius: compact ? 22 : 24, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: compact ? 22 : 24, style: .continuous)
-                .strokeBorder(.white.opacity(0.08), lineWidth: 1)
-        )
+        .clipShape(cardShape)
+        .overlay(cardShape.strokeBorder(.white.opacity(0.08), lineWidth: 1))
         .overlay(alignment: .bottom) {
             if items.count > 1 || canRefresh {
                 indicator.padding(.bottom, compact ? 11 : 14)
             }
         }
-        .shadow(color: .black.opacity(0.22), radius: 22, y: 10)
+        .background {
+            cardShape
+                .fill(Palette.background)
+                .shadow(color: .black.opacity(0.22), radius: 22, y: 10)
+        }
+        .background {
+            HeroAutoplayDriver(
+                items: items,
+                current: $current,
+                progress: $progress,
+                visible: visible,
+                interacting: interacting,
+                interval: interval
+            )
+        }
         .onAppear {
             if current == nil { current = items.first?.id }
-        }
-        // 手指滑动或详情覆盖首页时暂停轮播。
-        .task(id: TimerKey(current: current, paused: paused, count: items.count)) {
-            progress = 0
-            guard !paused, items.count > 1 else { return }
-            withAnimation(.linear(duration: interval)) { progress = 1 }
-            try? await Task.sleep(for: .seconds(interval))
-            guard !Task.isCancelled, !transition.isActive, !interacting else { return }
-            let next = items[(currentIndex + 1) % items.count].id
-            withAnimation(.smooth(duration: 0.9)) { current = next }
         }
     }
 
@@ -185,6 +176,48 @@ struct HeroCarousel: View {
         .background(.black.opacity(0.3), in: Capsule())
         .accessibilityElement(children: .contain)
         .accessibilityLabel("第 \(currentIndex + 1) 张，共 \(items.count) 张")
+    }
+}
+
+/// 将轮播计时依赖的环境状态隔离到空视图中，避免转场解除滚动锁时重建 HeroCarousel.pages。
+private struct HeroAutoplayDriver: View {
+    let items: [HeroSlideItem]
+    @Binding var current: String?
+    @Binding var progress: CGFloat
+    let visible: Bool
+    let interacting: Bool
+    let interval: Double
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isScrollEnabled) private var scrollEnabled
+    @Environment(\.heroAutoplayPaused) private var autoplayPaused
+    @Environment(TicketTransitionController.self) private var transition
+
+    private struct TimerKey: Equatable {
+        let current: String?
+        let paused: Bool
+        let count: Int
+    }
+
+    private var currentIndex: Int {
+        items.firstIndex { $0.id == current } ?? 0
+    }
+
+    var body: some View {
+        // 返回时手势已经放行，自动换页要等海报落位再重新计时。
+        let paused = !visible || autoplayPaused || transition.isActive || interacting || !scrollEnabled || reduceMotion
+        Color.clear
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            .task(id: TimerKey(current: current, paused: paused, count: items.count)) {
+                if progress != 0 { progress = 0 }
+                guard !paused, items.count > 1 else { return }
+                withAnimation(.linear(duration: interval)) { progress = 1 }
+                try? await Task.sleep(for: .seconds(interval))
+                guard !Task.isCancelled, !transition.isActive, !interacting else { return }
+                let next = items[(currentIndex + 1) % items.count].id
+                withAnimation(.smooth(duration: 0.9)) { current = next }
+            }
     }
 }
 
@@ -287,7 +320,11 @@ private struct HeroSlide: View {
             .frame(width: (posterHeight * 2 / 3).rounded(), height: posterHeight)
             .clipShape(shape)
             .overlay(shape.strokeBorder(.white.opacity(0.12), lineWidth: 1))
-            .shadow(color: .black.opacity(compact ? 0.45 : 0.5), radius: compact ? 12 : 20, y: compact ? 6 : 10)
+            .background {
+                shape
+                    .fill(Palette.background)
+                    .shadow(color: .black.opacity(compact ? 0.45 : 0.5), radius: compact ? 12 : 20, y: compact ? 6 : 10)
+            }
             .modifier(HomePosterAnchor(controller: transition, slot: slot, kind: .poster(radius: radius)))
     }
 
