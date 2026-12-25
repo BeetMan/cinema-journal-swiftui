@@ -81,7 +81,6 @@ struct HomeView: View {
                 }
                 .padding(.bottom, 104)
             }
-            .highRefreshWhileScrolling()
             // 时间轴代替系统滚动条
             .scrollIndicators(.hidden)
             .onGeometryChange(for: CGFloat.self) { $0.size.width - 32 } action: { contentWidth = $0 }

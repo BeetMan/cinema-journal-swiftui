@@ -61,7 +61,6 @@ struct PosterPickerSheet: View {
                     .listRowBackground(Palette.surface)
                 }
             }
-            .highRefreshWhileScrolling()
             .scrollContentBackground(.hidden)
             .background(Palette.background)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "片名、原名或英文名")

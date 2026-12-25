@@ -61,7 +61,6 @@ struct CinemaOverviewView: View {
             .frame(maxWidth: 1100)
             .frame(maxWidth: .infinity)
         }
-        .highRefreshWhileScrolling()
         .background(Palette.background)
         .navigationTitle("影院总览")
         .navigationBarTitleDisplayMode(.inline)
@@ -98,7 +97,6 @@ struct CinemaOverviewView: View {
                 }
                 .padding(.horizontal, 20)
             }
-            .highRefreshWhileScrolling()
             .scrollIndicators(.hidden)
 
             ScrollView(.horizontal) {
@@ -112,7 +110,6 @@ struct CinemaOverviewView: View {
                 }
                 .padding(.horizontal, 20)
             }
-            .highRefreshWhileScrolling()
             .scrollIndicators(.hidden)
         }
     }

@@ -82,7 +82,6 @@ struct StatsView: View {
                                 PagingPopBridge(isAtFirstPage: activeTab == .all)
                             }
                         }
-                        .highRefreshWhileScrolling()
                         .scrollTargetBehavior(.paging)
                         .scrollIndicators(.hidden)
                         .scrollPosition(id: $scrollTab)
@@ -138,7 +137,6 @@ struct StatsView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
-            .highRefreshWhileScrolling()
             .scrollIndicators(.hidden)
             .onChange(of: activeTab) { _, newTab in
                 withAnimation(.snappy(duration: 0.24)) {
@@ -215,7 +213,6 @@ private struct StatsPageView: View {
             .frame(maxWidth: 1100)
             .frame(maxWidth: .infinity)
         }
-        .highRefreshWhileScrolling()
     }
 
     // MARK: - 概览数字与花费

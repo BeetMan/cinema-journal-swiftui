@@ -205,12 +205,8 @@ final class TicketTransitionController {
     /// 悬浮顶栏固定内容高度（不含顶部安全区），保证起飞瞬间就能算出 0pt 精准落点
     static let overlayTopBarHeight: CGFloat = 52
 
-    private(set) var session: Session? {
-        didSet { updateDetailRefresh() }
-    }
-    private(set) var phase: Phase = .entering {
-        didSet { updateDetailRefresh() }
-    }
+    private(set) var session: Session?
+    private(set) var phase: Phase = .entering
     private(set) var enterLaunched = false
     private(set) var targetPosterFrame: CGRect = .zero
 
@@ -276,11 +272,6 @@ final class TicketTransitionController {
     /// 松手确认返回后，剩余的飞回动画只负责显示，下一次触摸交给首页。
     var blocksHomeInteraction: Bool { isActive && !isClosing }
     var showsEntryOverlay: Bool { phase == .entering || phase == .reversing }
-
-    /// 连续点开或立即返回时，旧页面可能还没挂载，直接按当前会话决定是否提帧。
-    private func updateDetailRefresh() {
-        refreshRate.detailInMotion = isActive && (phase != .presented || drag.progress > 0)
-    }
 
     /// 票根撕开进入阶段隐藏整张票根卡片（由撕票层接管）；退出飞回时保留票纸，仅隐藏封面位
     func hidesWholeTicketCard(at slot: HomePosterSlot) -> Bool {
@@ -477,11 +468,10 @@ final class TicketTransitionController {
     func setDrag(_ next: DismissDrag, for recordID: String) {
         let wasMoving = drag.progress > 0
         drag = next
-        // 只在起手和回弹时切换首页封面和高刷请求。
+        // 只在起手和回弹时切换首页封面。
         guard wasMoving != (next.progress > 0) else { return }
         dragSlot = next.progress > 0 ? landing(for: recordID)?.target.slot : nil
         syncHiddenSlots()
-        updateDetailRefresh()
     }
 
     /// 翻页后只回到当前影片的可见格位。封面已滚出屏幕时，整页直接退场。
@@ -873,7 +863,7 @@ private struct TicketDetailPresenter: View {
         if shouldDismiss {
             triggerDismiss()
         } else {
-            controller.refreshRate.animate(.spring(response: 0.34, dampingFraction: 0.88)) {
+            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
                 controller.setDrag(DismissDrag(), for: currentRecordID)
             }
         }

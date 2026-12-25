@@ -117,7 +117,6 @@ struct HeroCarousel: View {
             }
             .scrollTargetLayout()
         }
-        .highRefreshWhileScrolling()
         .scrollTargetBehavior(.paging)
         .scrollIndicators(.hidden)
         .scrollPosition(id: $current)

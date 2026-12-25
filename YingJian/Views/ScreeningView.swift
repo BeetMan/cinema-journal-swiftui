@@ -84,7 +84,6 @@ private final class CoverFlowSpring {
         initialVelocity: CGFloat = 0,
         response: CGFloat = 0.46,
         dampingFraction: CGFloat = 0.88,
-        highRefreshEnabled: Bool,
         maxFPS: Int
     ) {
         let omega = 2 * .pi / max(response, 0.12)
@@ -104,9 +103,9 @@ private final class CoverFlowSpring {
         }
 
         let range: CAFrameRateRange
-        if highRefreshEnabled && maxFPS > 60 {
-            let fps = Float(maxFPS)
-            range = CAFrameRateRange(minimum: fps, maximum: fps, preferred: fps)
+        if maxFPS > 60 {
+            let max = Float(maxFPS)
+            range = CAFrameRateRange(minimum: min(80, max), maximum: max, preferred: max)
         } else {
             range = .default
         }
@@ -250,7 +249,6 @@ struct ScreeningView: View {
             stage
             controls
         }
-        .modifier(MotionRefresh(active: isDragging || scrubPosition != nil || spring.isAnimating))
         .onChange(of: gestureActive) { _, active in
             if !active && isDragging {
                 let target = centeredIndex
@@ -261,7 +259,6 @@ struct ScreeningView: View {
                     to: CGFloat(target),
                     response: reduceMotion ? 0.24 : 0.46,
                     dampingFraction: 0.88,
-                    highRefreshEnabled: refreshRate.isEnabled,
                     maxFPS: refreshRate.maximumFPS
                 )
             }
@@ -453,7 +450,7 @@ struct ScreeningView: View {
                     dragStartPosition = spring.position
                     isDragging = true
                     if isFlipped {
-                        refreshRate.animate(.spring(response: 0.35, dampingFraction: 0.85)) {
+                        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                             isFlipped = false
                         }
                     }
@@ -493,7 +490,6 @@ struct ScreeningView: View {
                     initialVelocity: releaseVelocity,
                     response: reduceMotion ? 0.24 : 0.46,
                     dampingFraction: 0.88,
-                    highRefreshEnabled: refreshRate.isEnabled,
                     maxFPS: refreshRate.maximumFPS
                 )
             }
@@ -537,7 +533,7 @@ struct ScreeningView: View {
                         isScrubbing: scrubPosition != nil,
                         onScrub: { newPos in
                             if isFlipped {
-                                refreshRate.animate(.spring(response: 0.3, dampingFraction: 0.85)) {
+                                withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) {
                                     isFlipped = false
                                 }
                             }
@@ -553,7 +549,6 @@ struct ScreeningView: View {
                                 to: CGFloat(target),
                                 response: reduceMotion ? 0.22 : 0.36,
                                 dampingFraction: 0.90,
-                                highRefreshEnabled: refreshRate.isEnabled,
                                 maxFPS: refreshRate.maximumFPS
                             )
                             showControls()
@@ -625,7 +620,7 @@ struct ScreeningView: View {
             wrapToken += 1
         } else {
             if isFlipped {
-                refreshRate.animate(.spring(response: 0.35, dampingFraction: 0.85)) {
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                     isFlipped = false
                 }
             }
@@ -634,7 +629,6 @@ struct ScreeningView: View {
                 to: CGFloat(next),
                 response: reduceMotion ? 0.24 : 0.52,
                 dampingFraction: 0.88,
-                highRefreshEnabled: refreshRate.isEnabled,
                 maxFPS: refreshRate.maximumFPS
             )
         }
@@ -643,7 +637,7 @@ struct ScreeningView: View {
     private func jump(to target: Int) {
         guard order.indices.contains(target) else { return }
         if isFlipped {
-            refreshRate.animate(.spring(response: 0.35, dampingFraction: 0.85)) {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
                 isFlipped = false
             }
         }
@@ -652,13 +646,12 @@ struct ScreeningView: View {
             to: CGFloat(target),
             response: reduceMotion ? 0.24 : 0.48,
             dampingFraction: 0.88,
-            highRefreshEnabled: refreshRate.isEnabled,
             maxFPS: refreshRate.maximumFPS
         )
     }
 
     private func toggleFlip() {
-        refreshRate.animate(.spring(response: reduceMotion ? 0.2 : 0.52, dampingFraction: 0.82)) {
+        withAnimation(.spring(response: reduceMotion ? 0.2 : 0.52, dampingFraction: 0.82)) {
             isFlipped.toggle()
         }
     }
@@ -666,7 +659,7 @@ struct ScreeningView: View {
     private func togglePlaying() {
         playing.toggle()
         if playing && isFlipped {
-            refreshRate.animate(.spring(response: 0.42, dampingFraction: 0.85)) {
+            withAnimation(.spring(response: 0.42, dampingFraction: 0.85)) {
                 isFlipped = false
             }
         }
@@ -1061,7 +1054,6 @@ private struct CoverFlowTicketBack: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .highRefreshWhileScrolling()
 
             Spacer(minLength: 8)
 

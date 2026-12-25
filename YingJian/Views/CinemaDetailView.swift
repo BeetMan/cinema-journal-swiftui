@@ -50,7 +50,6 @@ struct CinemaDetailView: View {
                     .frame(maxWidth: 1100)
                     .frame(maxWidth: .infinity)
                 }
-                .highRefreshWhileScrolling()
             } else {
                 ContentUnavailableView("这家影院已经没有记录", systemImage: "popcorn", description: Text("可能已经改名或并入了别的影院"))
             }
@@ -313,7 +312,6 @@ struct CinemaRenameSheet: View {
                 }
                 .listRowBackground(Palette.surface)
             }
-            .highRefreshWhileScrolling()
             .scrollContentBackground(.hidden)
             .background(Palette.background)
             .navigationTitle(isUnknownCinema(name) ? "填写影院" : "影院改名")
@@ -373,7 +371,6 @@ struct CinemaMergeSheet: View {
                     Section("其他城市") { rows(rest) }
                 }
             }
-            .highRefreshWhileScrolling()
             .scrollContentBackground(.hidden)
             .background(Palette.background)
             .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: "搜索影院")
@@ -449,7 +446,6 @@ struct CinemaRegionSheet: View {
                     .listRowBackground(Palette.surface)
                 }
             }
-            .highRefreshWhileScrolling()
             .scrollContentBackground(.hidden)
             .background(Palette.background)
             .navigationTitle("设置城市")

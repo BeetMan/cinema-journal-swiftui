@@ -187,7 +187,6 @@ struct SearchView: View {
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
         }
-        .highRefreshWhileScrolling()
     }
 
     @ViewBuilder
@@ -272,7 +271,6 @@ struct SearchView: View {
             .padding(.top, 20)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .highRefreshWhileScrolling()
         .scrollDismissesKeyboard(.immediately)
     }
 
@@ -406,7 +404,6 @@ struct SearchResultsView: View {
             }
             .padding(.bottom, 32)
         }
-        .highRefreshWhileScrolling()
         .onGeometryChange(for: CGFloat.self) { $0.size.width - 32 } action: { contentWidth = $0 }
         .scrollDismissesKeyboard(.interactively)
         .background(Palette.background)

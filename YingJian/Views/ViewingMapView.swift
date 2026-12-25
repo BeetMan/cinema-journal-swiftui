@@ -411,7 +411,6 @@ private struct ViewingMapSheet: View {
     let onRetry: () -> Void
 
     @Environment(MovieStore.self) private var store
-    @Environment(RefreshRateController.self) private var refreshRate
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @State private var dragDelta: CGFloat = 0
@@ -476,7 +475,6 @@ private struct ViewingMapSheet: View {
         .clipShape(UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22))
         .shadow(color: .black.opacity(0.12), radius: 10, y: -3)
         .offset(y: isFullscreen ? expanded + 30 : panelOffset)
-        .modifier(MotionRefresh(active: isDragging))
         .allowsHitTesting(!isFullscreen)
         .accessibilityHidden(isFullscreen)
         .animation(reduceMotion ? nil : .smooth(duration: 0.36), value: isFullscreen)
@@ -520,7 +518,7 @@ private struct ViewingMapSheet: View {
                 nextLevel = level
             }
         }
-        refreshRate.animate(snapAnimation) {
+        withAnimation(snapAnimation) {
             level = nextLevel
             dragDelta = 0
             isDragging = false
@@ -533,7 +531,7 @@ private struct ViewingMapSheet: View {
         case .medium: .expanded
         case .expanded: .medium
         }
-        refreshRate.animate(snapAnimation) {
+        withAnimation(snapAnimation) {
             level = next
             dragDelta = 0
             isDragging = false
@@ -622,7 +620,6 @@ private struct ViewingMapSheet: View {
                 .buttonStyle(.plain)
                 .padding(.horizontal, 18)
             }
-            .highRefreshWhileScrolling()
             .contentMargins(.bottom, scrollBottomMargin, for: .scrollContent)
             .scrollDisabled(level == .collapsed)
             .scrollBounceBehavior(.basedOnSize)

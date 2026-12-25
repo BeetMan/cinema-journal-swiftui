@@ -43,7 +43,6 @@ struct VisionSettingsView: View {
                 modelSection
             }
         }
-        .highRefreshWhileScrolling()
         .scrollContentBackground(.hidden)
         .background(Palette.background)
         .navigationTitle("识别电影票")

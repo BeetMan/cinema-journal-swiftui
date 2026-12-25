@@ -56,7 +56,6 @@ struct ContentView: View {
     @Environment(MovieStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
-    @AppStorage(Appearance.highRefreshRateKey) private var preferHighRefreshRate = false
     @AppStorage(HomeLayout.storageKey) private var layout = HomeLayout.wall
     @State private var path = NavigationPath()
     @State private var sheet: HomeSheet?
@@ -204,7 +203,7 @@ struct ContentView: View {
         .background(Palette.background.ignoresSafeArea())
         .background {
             if #available(iOS 18.0, *) {
-                HighRefreshRatePreference(controller: ticketTransition.refreshRate, enabled: preferHighRefreshRate && scenePhase == .active)
+                HighRefreshRatePreference(controller: ticketTransition.refreshRate)
                     .allowsHitTesting(false)
             }
         }

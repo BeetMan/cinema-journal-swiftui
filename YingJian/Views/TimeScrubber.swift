@@ -44,7 +44,6 @@ struct TimeScrubber: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
         }
-        .modifier(MotionRefresh(active: dragging))
         .coordinateSpace(name: space)
         .opacity(visible ? 1 : 0)
         // 滑回顶上时淡出，不要一下子消失
