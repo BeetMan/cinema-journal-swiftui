@@ -7,6 +7,7 @@ struct SettingsView: View {
     enum Route: Hashable { case sync, vision }
 
     @Environment(MovieStore.self) private var store
+    @Environment(RefreshRateController.self) private var refreshRate
     @Environment(\.dismiss) private var dismiss
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
     @AppStorage(VisionSettings.modeKey) private var visionModeRaw = ""
@@ -60,6 +61,9 @@ struct SettingsView: View {
                     .pickerStyle(.segmented)
                 }
                 .listRowBackground(Palette.surface)
+                if refreshRate.maximum > 0 {
+                    HighRefreshRateSetting()
+                }
                 Section("关于") {
                     LabeledContent("观影记录", value: "\(store.records.count) 条")
                     LabeledContent("版本", value: version)
@@ -487,6 +491,43 @@ struct SettingsView: View {
         let version = info?["CFBundleShortVersionString"] as? String ?? "—"
         guard let build = info?["CFBundleVersion"] as? String else { return version }
         return "\(version) (\(build))"
+    }
+}
+
+private struct HighRefreshRateSetting: View {
+    @Environment(RefreshRateController.self) private var refreshRate
+    @AppStorage(Appearance.preferFullRefreshRateKey) private var preferFullRefreshRate = false
+
+    var body: some View {
+        Section {
+            if refreshRate.maximum > 60 {
+                Toggle("尽可能跑满 \(refreshRate.maximum) Hz", isOn: $preferFullRefreshRate)
+                if preferFullRefreshRate {
+                    LabeledContent("当前回调频率") {
+                        Text(refreshRate.measuredRate.map { "约 \($0) Hz" } ?? "采样中…")
+                            .monospacedDigit()
+                    }
+                }
+            } else {
+                LabeledContent("当前屏幕最高刷新率", value: "\(refreshRate.maximum) Hz")
+            }
+        } header: {
+            Text("高级")
+        } footer: {
+            if refreshRate.maximum > 60 {
+                Text("开启后在前台持续请求 \(refreshRate.maximum) Hz，让开合转场、背景展开、滑动与系统动画尽可能跑满最高帧率。会增加耗电，切到后台自动暂停；低电量模式与系统「限制帧速率」会覆盖此选项。")
+            }
+        }
+        .listRowBackground(Palette.surface)
+        .onAppear {
+            refreshRate.setSamplingForUI(preferFullRefreshRate)
+        }
+        .onChange(of: preferFullRefreshRate) { _, enabled in
+            refreshRate.setSamplingForUI(enabled)
+        }
+        .onDisappear {
+            refreshRate.setSamplingForUI(false)
+        }
     }
 }
 

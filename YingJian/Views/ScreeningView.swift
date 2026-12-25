@@ -84,7 +84,7 @@ private final class CoverFlowSpring {
         initialVelocity: CGFloat = 0,
         response: CGFloat = 0.46,
         dampingFraction: CGFloat = 0.88,
-        maxFPS: Int
+        frameRateRange: CAFrameRateRange
     ) {
         let omega = 2 * .pi / max(response, 0.12)
         stiffness = omega * omega
@@ -102,13 +102,7 @@ private final class CoverFlowSpring {
             return
         }
 
-        let range: CAFrameRateRange
-        if maxFPS > 60 {
-            let max = Float(maxFPS)
-            range = CAFrameRateRange(minimum: min(80, max), maximum: max, preferred: max)
-        } else {
-            range = .default
-        }
+        let range = frameRateRange
 
         if let link {
             if link.preferredFrameRateRange != range {
@@ -259,7 +253,7 @@ struct ScreeningView: View {
                     to: CGFloat(target),
                     response: reduceMotion ? 0.24 : 0.46,
                     dampingFraction: 0.88,
-                    maxFPS: refreshRate.maximumFPS
+                    frameRateRange: refreshRate.preferredRange
                 )
             }
         }
@@ -490,7 +484,7 @@ struct ScreeningView: View {
                     initialVelocity: releaseVelocity,
                     response: reduceMotion ? 0.24 : 0.46,
                     dampingFraction: 0.88,
-                    maxFPS: refreshRate.maximumFPS
+                    frameRateRange: refreshRate.preferredRange
                 )
             }
     }
@@ -549,7 +543,7 @@ struct ScreeningView: View {
                                 to: CGFloat(target),
                                 response: reduceMotion ? 0.22 : 0.36,
                                 dampingFraction: 0.90,
-                                maxFPS: refreshRate.maximumFPS
+                                frameRateRange: refreshRate.preferredRange
                             )
                             showControls()
                         }
@@ -629,7 +623,7 @@ struct ScreeningView: View {
                 to: CGFloat(next),
                 response: reduceMotion ? 0.24 : 0.52,
                 dampingFraction: 0.88,
-                maxFPS: refreshRate.maximumFPS
+                frameRateRange: refreshRate.preferredRange
             )
         }
     }
@@ -646,7 +640,7 @@ struct ScreeningView: View {
             to: CGFloat(target),
             response: reduceMotion ? 0.24 : 0.48,
             dampingFraction: 0.88,
-            maxFPS: refreshRate.maximumFPS
+            frameRateRange: refreshRate.preferredRange
         )
     }
 

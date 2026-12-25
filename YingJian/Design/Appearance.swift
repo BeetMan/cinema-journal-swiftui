@@ -6,6 +6,7 @@ enum Appearance: String, CaseIterable, Identifiable {
     case system, light, dark
 
     static let storageKey = "appearance"
+    static let preferFullRefreshRateKey = "preferFullRefreshRate"
 
     var id: Self { self }
 

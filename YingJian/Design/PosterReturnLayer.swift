@@ -8,6 +8,8 @@ struct PosterReturnFrameRate: Equatable {
     var enabled: Bool
     /// 屏幕 maximumFramesPerSecond；<= 60 视为不支持高刷
     var maximumFPS: Int
+    /// 是否锁定请求最高刷新率（minimum == maximum == preferred）
+    var locked: Bool = false
 }
 
 /// 海报返回图层：显式 Core Animation 驱动的飞回封面，与详情背景同帧起步、同帧落位。
@@ -607,7 +609,8 @@ extension PosterReturnLayer {
         private static func preferredRange(_ fps: PosterReturnFrameRate) -> CAFrameRateRange? {
             guard fps.enabled, fps.maximumFPS > 60 else { return nil }
             let max = Float(fps.maximumFPS)
-            return CAFrameRateRange(minimum: min(80, max), maximum: max, preferred: max)
+            let minFPS: Float = fps.locked ? max : min(80, max)
+            return CAFrameRateRange(minimum: minFPS, maximum: max, preferred: max)
         }
 
         private static func backgroundCGColor(for traits: UITraitCollection) -> CGColor {

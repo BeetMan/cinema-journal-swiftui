@@ -358,9 +358,14 @@ final class TicketTransitionController {
         return HeroPosterTarget(slot: slot, owner: entry.owner, frame: frame, kind: entry.kind)
     }
 
+    private func updateDetailRefresh() {
+        refreshRate.detailInMotion = isActive && (phase != .presented || drag.progress > 0)
+    }
+
     private func startClosingTrack() {
         guard closingTrackLink == nil else { return }
         let link = CADisplayLink(target: ClosingTrackProxy(controller: self), selector: #selector(ClosingTrackProxy.tick))
+        link.preferredFrameRateRange = refreshRate.preferredRange
         link.add(to: .main, forMode: .common)
         closingTrackLink = link
     }
@@ -450,6 +455,7 @@ final class TicketTransitionController {
             cachedPoster: PosterLoader.shared.bestCachedImage(for: match?.poster)
         )
         syncHiddenSlots()
+        updateDetailRefresh()
         if let path = match?.poster, PosterLoader.shared.cachedBlurredBackdrop(for: path) == nil {
             let src = session?.cachedPoster
             Task { _ = await PosterLoader.shared.loadBlurredBackdrop(for: path, source: src) }
@@ -490,6 +496,7 @@ final class TicketTransitionController {
             enterLaunched = true
             phase = .presented
             syncHiddenSlots()
+            updateDetailRefresh()
         }
     }
 
@@ -500,6 +507,7 @@ final class TicketTransitionController {
         guard wasMoving != (next.progress > 0) else { return }
         dragSlot = next.progress > 0 ? landing(for: recordID)?.target.slot : nil
         syncHiddenSlots()
+        updateDetailRefresh()
     }
 
     /// 翻页后只回到当前影片的可见格位。封面已滚出屏幕时，整页直接退场。
@@ -530,6 +538,7 @@ final class TicketTransitionController {
             }
             phase = .reversing
             syncHiddenSlots()
+            updateDetailRefresh()
             startClosingTrack()
             scheduleClosingFallback(sessionID: session.id, delayMs: 550)
             return
@@ -550,6 +559,7 @@ final class TicketTransitionController {
         }
         phase = .dismissing
         syncHiddenSlots()
+        updateDetailRefresh()
         startClosingTrack()
         let fallbackMs = Int(((max(0.05, 0.36 - 0.1 * drag.progress)) + 0.20) * 1000)
         scheduleClosingFallback(sessionID: session.id, delayMs: fallbackMs)
@@ -571,6 +581,7 @@ final class TicketTransitionController {
         detailScrollAtTop = true
         drag = DismissDrag()
         detailChrome.reset()
+        updateDetailRefresh()
     }
 
     /// 删除记录或接收分享时也可以直接结束转场。
@@ -584,6 +595,7 @@ final class TicketTransitionController {
             session = nil
             resetMotion()
             syncHiddenSlots()
+            updateDetailRefresh()
         }
     }
 
@@ -893,7 +905,7 @@ private struct TicketDetailPresenter: View {
         if shouldDismiss {
             triggerDismiss()
         } else {
-            withAnimation(.spring(response: 0.34, dampingFraction: 0.88)) {
+            controller.refreshRate.animate(.spring(response: 0.34, dampingFraction: 0.88)) {
                 controller.setDrag(DismissDrag(), for: currentRecordID)
             }
         }
@@ -992,7 +1004,8 @@ private struct PosterReturnFlight: View {
                 returnOffset: controller.returnOffset,
                 frameRate: PosterReturnFrameRate(
                     enabled: controller.refreshRate.isEnabled,
-                    maximumFPS: controller.refreshRate.maximumFPS
+                    maximumFPS: controller.refreshRate.maximumFPS,
+                    locked: controller.refreshRate.isFullRateActive
                 ),
                 onComplete: { [weak controller] sid in
                     guard let controller, controller.session?.id == sid, controller.isClosing else { return }
@@ -1054,10 +1067,21 @@ private struct DetailCardMotion: ViewModifier {
             crop = DetailCrop(frame: visiblePoster, radii: flight.endTarget.cornerRadii.beforeScaling(by: scale.width))
         } else if !controller.enterLaunched || controller.phase == .reversing {
             let source = session.origin
-            crop = DetailCrop(frame: source.posterFrame.offsetBy(dx: -page.minX, dy: -page.minY),
-                              radii: source.cornerRadii)
-            scale = CGSize(width: 1, height: 1)
-            offset = .zero
+            let poster = controller.targetPosterFrame
+            if poster.width > 1, poster.height > 1 {
+                let target = source.posterFrame
+                scale = CGSize(width: target.width / poster.width, height: target.height / poster.height)
+                offset = CGSize(
+                    width: target.midX - page.midX - (poster.midX - page.width / 2) * scale.width,
+                    height: target.midY - page.midY - (poster.midY - page.height / 2) * scale.height
+                )
+                crop = DetailCrop(frame: poster, radii: source.cornerRadii.beforeScaling(by: scale.width))
+            } else {
+                crop = DetailCrop(frame: source.posterFrame.offsetBy(dx: -page.minX, dy: -page.minY),
+                                  radii: source.cornerRadii)
+                scale = CGSize(width: 1, height: 1)
+                offset = .zero
+            }
         } else {
             let radius = min(drag.progress * 1.6, 1) * 38
             crop = DetailCrop(frame: CGRect(origin: .zero, size: page.size),
@@ -1074,7 +1098,7 @@ private struct DetailCardMotion: ViewModifier {
         let layerActive = controller.phase == .dismissing && flight?.cachedPoster != nil
         let landing: Animation = controller.phase == .reversing
             ? session.origin.flightCurve
-            : .timingCurve(0.30, 0.12, 0.32, 1, duration: 0.36 - 0.1 * drag.progress)
+            : .timingCurve(0.30, 0.12, 0.32, 1, duration: max(0.05, 0.36 - 0.1 * drag.progress))
         return content
             .coordinateSpace(name: TicketTransitionController.Space.page)
             .clipShape(crop)

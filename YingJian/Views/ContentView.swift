@@ -56,6 +56,7 @@ struct ContentView: View {
     @Environment(MovieStore.self) private var store
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(Appearance.storageKey) private var appearance = Appearance.system
+    @AppStorage(Appearance.preferFullRefreshRateKey) private var preferFullRefreshRate = false
     @AppStorage(HomeLayout.storageKey) private var layout = HomeLayout.wall
     @State private var path = NavigationPath()
     @State private var sheet: HomeSheet?
@@ -246,10 +247,8 @@ struct ContentView: View {
         .sensoryFeedback(.success, trigger: undoTrigger)
         .background(Palette.background.ignoresSafeArea())
         .background {
-            if #available(iOS 18.0, *) {
-                HighRefreshRatePreference(controller: ticketTransition.refreshRate)
-                    .allowsHitTesting(false)
-            }
+            HighRefreshRatePreference(controller: ticketTransition.refreshRate)
+                .allowsHitTesting(false)
         }
         .alert("未能保存更改", isPresented: Binding(
             get: { store.saveError != nil },
@@ -287,10 +286,14 @@ struct ContentView: View {
             }
         }
         .onChange(of: scenePhase, initial: true) { _, phase in
+            ticketTransition.refreshRate.setForeground(phase == .active)
             if phase == .active {
                 store.autoSyncOnActive()
                 drainSharedTickets()
             }
+        }
+        .onChange(of: preferFullRefreshRate, initial: true) { _, value in
+            ticketTransition.refreshRate.setPreferFullRate(value)
         }
         .onChange(of: appearance, initial: true) { _, value in
             value.apply()
@@ -633,8 +636,8 @@ private struct HomeDimmer: View {
             .opacity(controller.backgroundRecession * 0.25)
             .ignoresSafeArea()
             .allowsHitTesting(false)
-            .animation(.timingCurve(0.22, 1.0, 0.36, 1.0, duration: 0.4), value: controller.enterLaunched)
-            .animation(.spring(response: 0.36, dampingFraction: 0.9), value: controller.isClosing)
+            .animation(controller.session?.origin.flightCurve ?? .spring(response: 0.42, dampingFraction: 0.90), value: controller.enterLaunched)
+            .animation(.timingCurve(0.30, 0.12, 0.32, 1, duration: 0.36), value: controller.isClosing)
     }
 }
 
