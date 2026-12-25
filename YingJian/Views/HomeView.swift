@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import MovieTrackerCore
 
 /// 首页：刊头 + 最近一场（宽屏是轮播大卡）+ 按年份分组的海报墙或票根卡片，右侧是时间轴
@@ -439,7 +440,7 @@ struct PosterTile: View {
                             .fill(format.color)
                             .frame(width: 5, height: 5)
                             .fixedSize()
-                        MarqueeText(text: format.name, font: .system(size: 11))
+                        MarqueeText(text: format.name, fontSize: 11)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
@@ -452,34 +453,34 @@ struct PosterTile: View {
     }
 }
 
-/// 直接用标签本身的排版宽度判断是否放得下，只有溢出时才启动跑马灯。
+/// 直接用字体测量文本宽度判断是否放得下，只有溢出时才启动跑马灯。
 private struct MarqueeText: View {
     let text: String
-    let font: Font
+    let fontSize: CGFloat
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var overflowWidth: CGFloat?
+    @State private var overflows = false
 
-    private enum Space { case label }
+    private var textWidth: CGFloat {
+        ceil((text as NSString).size(withAttributes: [.font: UIFont.systemFont(ofSize: fontSize)]).width)
+    }
 
     var body: some View {
+        let font = Font.system(size: fontSize)
         let label = Text(verbatim: text).font(font).lineLimit(1)
         if reduceMotion {
             label
         } else {
+            let width = textWidth
             label
-                .fixedSize()
-                .onGeometryChange(for: CGFloat?.self) { proxy in
-                    guard let box = proxy.bounds(of: .named(Space.label)),
-                          proxy.size.width > box.width + 0.5 else { return nil }
-                    return proxy.size.width
-                } action: { overflowWidth = $0 }
-                .opacity(overflowWidth == nil ? 1 : 0)
+                .opacity(overflows ? 0 : 1)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-                .coordinateSpace(name: Space.label)
+                .onGeometryChange(for: Bool.self) { proxy in
+                    proxy.size.width > 0 && width > proxy.size.width + 0.5
+                } action: { overflows = $0 }
                 .overlay(alignment: .leading) {
-                    if let overflowWidth {
-                        ScrollingLabel(text: text, font: font, textWidth: overflowWidth)
+                    if overflows {
+                        ScrollingLabel(text: text, font: font, textWidth: width)
                     }
                 }
                 .clipped()
@@ -515,14 +516,25 @@ private struct ScrollingLabel: View {
                 .offset(x: moving ? -distance : 0)
                 .animation(moving ? .linear(duration: duration) : nil, value: moving)
             }
-            .mask {
-                HStack(spacing: 0) {
-                    LinearGradient(colors: [moving ? .clear : .black, .black], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 4)
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: 8)
+            .overlay(alignment: .leading) {
+                if moving {
+                    LinearGradient(
+                        colors: [Palette.background, Palette.background.opacity(0)],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: 4)
+                    .allowsHitTesting(false)
                 }
+            }
+            .overlay(alignment: .trailing) {
+                LinearGradient(
+                    colors: [Palette.background.opacity(0), Palette.background],
+                    startPoint: .leading,
+                    endPoint: .trailing
+                )
+                .frame(width: 8)
+                .allowsHitTesting(false)
             }
             .task(id: textWidth) {
                 // 两份文字首尾相接，系统插值位移，离屏时随视图取消。

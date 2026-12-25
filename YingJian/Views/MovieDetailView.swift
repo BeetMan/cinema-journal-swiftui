@@ -729,8 +729,6 @@ private struct CrossfadingBackdrop: View {
             )
             .id(current)
         }
-        // 先把背景按完整画布合成，避免外层裁切框逐帧改变虚化纹理的尺寸。
-        .compositingGroup()
         .onChange(of: layer) { _, next in
             cleanupTask?.cancel()
             previous = current
@@ -772,57 +770,71 @@ private struct CrossfadeInBackdrop: View {
     }
 }
 
-/// 单张虚化海报背景（与 Palette.background 合成单张不透明 GPU 纹理，避免交叉叠化时透出黑底）
+/// 单张虚化海报背景：有缓存海报时复用 48px 预模糊纹理 + 渐变叠层，避免实时大半径模糊与离屏 mask。
 private struct Backdrop: View {
     let path: String?
     let title: String
 
     @Environment(\.colorScheme) private var colorScheme
-    @State private var image: UIImage?
+    @State private var blurredImage: UIImage?
 
     init(path: String?, title: String) {
         self.path = path
         self.title = title
-        _image = State(initialValue: PosterLoader.shared.bestCachedImage(for: path))
+        let source = PosterLoader.shared.bestCachedImage(for: path)
+        _blurredImage = State(initialValue: PosterLoader.shared.blurredBackdrop(for: path, source: source))
     }
 
     private var url: URL? { path.flatMap { PosterLoader.url($0, size: "w342") } }
 
     var body: some View {
+        let alpha = colorScheme == .dark ? 0.7 : 0.5
         ZStack(alignment: .top) {
             Palette.background
-            Group {
-                if let image {
-                    Image(uiImage: image)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    // 先把文字和底色合成整张海报，避免不透明模糊把字形周围的透明区域变成黑块。
-                    TypographicPoster(title: title)
-                        .compositingGroup()
-                }
+            if let blurredImage {
+                Image(uiImage: blurredImage)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(height: 560)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+                    .overlay(
+                        LinearGradient(
+                            stops: [
+                                .init(color: Palette.background.opacity(1 - alpha), location: 0),
+                                .init(color: Palette.background.opacity(1 - alpha * 0.7), location: 0.55),
+                                .init(color: Palette.background, location: 1),
+                            ],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                    )
+            } else if url == nil {
+                // 无海报的文字封面保留原有模糊回落效果。
+                TypographicPoster(title: title)
+                    .compositingGroup()
+                    .frame(height: 560)
+                    .frame(maxWidth: .infinity)
+                    .clipped()
+                    .blur(radius: 60, opaque: true)
+                    .opacity(alpha)
+                    .mask(
+                        LinearGradient(
+                            stops: [
+                                .init(color: .black, location: 0),
+                                .init(color: .black.opacity(0.7), location: 0.55),
+                                .init(color: .clear, location: 1),
+                            ],
+                            startPoint: .top, endPoint: .bottom
+                        )
+                    )
+                    .drawingGroup()
             }
-            .frame(height: 560)
-            .frame(maxWidth: .infinity)
-            .clipped()
-            .blur(radius: 60, opaque: true)
-            .opacity(colorScheme == .dark ? 0.7 : 0.5)
-            .mask(
-                LinearGradient(
-                    stops: [
-                        .init(color: .black, location: 0),
-                        .init(color: .black.opacity(0.7), location: 0.55),
-                        .init(color: .clear, location: 1),
-                    ],
-                    startPoint: .top, endPoint: .bottom
-                )
-            )
         }
-        // 底色和虚化海报一起缓存，翻页时两张完整背景交叉淡入。
-        .drawingGroup()
         .task(id: url) {
-            guard image == nil, let url, let fetched = await PosterLoader.shared.load(url) else { return }
-            withAnimation(.easeOut(duration: 0.3)) { image = fetched }
+            guard blurredImage == nil, let url,
+                  let fetched = await PosterLoader.shared.load(url),
+                  let blurred = PosterLoader.shared.blurredBackdrop(for: path, source: fetched) else { return }
+            withAnimation(.easeOut(duration: 0.3)) { blurredImage = blurred }
         }
     }
 }

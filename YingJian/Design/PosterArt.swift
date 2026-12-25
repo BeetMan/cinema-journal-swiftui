@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreImage
 import MovieTrackerCore
 
 /// TMDB 海报加载：内存缓存 + 磁盘缓存，加载过的海报离线也能看
@@ -7,6 +8,8 @@ final class PosterLoader: @unchecked Sendable {
     static let shared = PosterLoader()
 
     private let memory = NSCache<NSURL, UIImage>()
+    private let backdropCache = NSCache<NSString, UIImage>()
+    private let ciContext = CIContext(options: [.cacheIntermediates: false])
     private let session: URLSession
 
     private init() {
@@ -19,6 +22,29 @@ final class PosterLoader: @unchecked Sendable {
         session = URLSession(configuration: config)
         // 按解码后的字节数限额：一张 w342 约 0.7 MB
         memory.totalCostLimit = 96 << 20
+        backdropCache.countLimit = 48
+    }
+
+    /// 预模糊低分辨率背景缓存（宽 48px），避免详情页每次打开都对大图跑实时模糊与离屏 mask。
+    func blurredBackdrop(for path: String?, source: UIImage?) -> UIImage? {
+        guard let path else { return nil }
+        if let hit = backdropCache.object(forKey: path as NSString) { return hit }
+        guard let cg = (source ?? bestCachedImage(for: path))?.cgImage,
+              cg.width > 0, cg.height > 0 else { return nil }
+        let targetW: CGFloat = 48
+        let targetH = max(48, (targetW * CGFloat(cg.height) / CGFloat(cg.width)).rounded())
+        let scaleX = targetW / CGFloat(cg.width)
+        let scaleY = targetH / CGFloat(cg.height)
+        let extent = CGRect(x: 0, y: 0, width: targetW, height: targetH)
+        let blurred = CIImage(cgImage: cg)
+            .transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: 7.5)
+            .cropped(to: extent)
+        guard let out = ciContext.createCGImage(blurred, from: extent) else { return nil }
+        let image = UIImage(cgImage: out)
+        backdropCache.setObject(image, forKey: path as NSString)
+        return image
     }
 
     static func url(_ path: String, size: String) -> URL? {

@@ -74,13 +74,79 @@ struct HomePosterAnchor: ViewModifier {
             content
                 // 保留原位置的命中区域，飞回途中可以再次点开。
                 .visualEffect { view, _ in view.opacity(hidden ? 0 : 1) }
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
-                    guard frame.width > 0, frame.height > 0 else { return }
-                    controller.register(HeroPosterTarget(slot: slot, owner: owner, frame: frame, kind: kind))
+                .background {
+                    PosterAnchorBridge(controller: controller, slot: slot, owner: owner, kind: kind)
                 }
-                .onDisappear { controller.unregisterHomeTarget(at: slot, owner: owner) }
         } else {
             content
+        }
+    }
+}
+
+/// 轻量 UIView 锚点：滚动期零 SwiftUI 几何回调，仅在点击/返回/收拢跟踪时按需读取窗口坐标。
+private struct PosterAnchorBridge: UIViewRepresentable {
+    let controller: TicketTransitionController
+    let slot: HomePosterSlot
+    let owner: Namespace.ID
+    let kind: HeroPosterTarget.Kind
+
+    @MainActor
+    final class Coordinator {
+        weak var controller: TicketTransitionController?
+        var slot: HomePosterSlot?
+        var owner: Namespace.ID?
+
+        func sync(controller: TicketTransitionController, slot: HomePosterSlot, owner: Namespace.ID, kind: HeroPosterTarget.Kind, view: UIView) {
+            if let oldSlot = self.slot, let oldOwner = self.owner,
+               (oldSlot != slot || oldOwner != owner || self.controller !== controller) {
+                self.controller?.unregisterHomeAnchor(at: oldSlot, owner: oldOwner)
+            }
+            self.controller = controller
+            self.slot = slot
+            self.owner = owner
+            controller.registerHomeAnchor(slot: slot, owner: owner, kind: kind, view: view)
+        }
+
+        func unregister() {
+            if let slot, let owner {
+                controller?.unregisterHomeAnchor(at: slot, owner: owner)
+            }
+            slot = nil
+            owner = nil
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.isUserInteractionEnabled = false
+        view.backgroundColor = .clear
+        view.isAccessibilityElement = false
+        context.coordinator.sync(controller: controller, slot: slot, owner: owner, kind: kind, view: view)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.sync(controller: controller, slot: slot, owner: owner, kind: kind, view: uiView)
+    }
+
+    static func dismantleUIView(_ uiView: UIView, coordinator: Coordinator) {
+        coordinator.unregister()
+    }
+}
+
+/// 弱引用代理，防止 CADisplayLink 强持有控制器导致内存泄漏。
+private final class ClosingTrackProxy: NSObject {
+    weak var controller: TicketTransitionController?
+
+    init(controller: TicketTransitionController) {
+        self.controller = controller
+    }
+
+    @objc func tick() {
+        MainActor.assumeIsolated {
+            controller?.updateClosingReturnOffset()
         }
     }
 }
@@ -146,14 +212,26 @@ final class TicketTransitionController {
         return 1 - drag.progress
     }
 
-    /// 滚动时只更新落点和飞行层，不刷新整页。
-    @ObservationIgnored private var visibleTargets: [HomePosterSlot: HeroPosterTarget] = [:]
+    private struct HomeAnchorEntry {
+        let owner: Namespace.ID
+        let kind: HeroPosterTarget.Kind
+        weak var view: UIView?
+    }
+
+    /// 滚动期仅持有弱引用锚点，不逐帧写入字典或触发哈希。
+    @ObservationIgnored private var homeAnchors: [HomePosterSlot: HomeAnchorEntry] = [:]
     /// 详情画布内的海报位置，随分页和滚动更新，不包含整页的手势变换。
     @ObservationIgnored private var detailPosterFrames: [String: CGRect] = [:]
+    /// 仅在收拢期间启用，单格跟踪正在飞回的海报偏移。
+    @ObservationIgnored private var closingTrackLink: CADisplayLink?
 
     private var alignmentFallbackTask: Task<Void, Never>?
     private var hasAlignedTarget = false
     let refreshRate = RefreshRateController()
+
+    deinit {
+        closingTrackLink?.invalidate()
+    }
 
     var isActive: Bool { session != nil }
     var isClosing: Bool { phase == .reversing || phase == .dismissing }
@@ -196,21 +274,47 @@ final class TicketTransitionController {
 
     // MARK: - 坐标登记
 
-    fileprivate func register(_ target: HeroPosterTarget) {
-        visibleTargets[target.slot] = target
-        // 松手后首页可以立即滚动。只平移正在飞回的海报，保留原有弹簧动画。
-        guard let end = phase == .reversing ? session?.origin : dismissFlight?.endTarget,
-              end.slot == target.slot else { return }
-        returnOffset = CGSize(
-            width: target.posterFrame.minX - end.posterFrame.minX,
-            height: target.posterFrame.minY - end.posterFrame.minY
-        )
+    fileprivate func registerHomeAnchor(slot: HomePosterSlot, owner: Namespace.ID, kind: HeroPosterTarget.Kind, view: UIView) {
+        homeAnchors[slot] = HomeAnchorEntry(owner: owner, kind: kind, view: view)
     }
 
-    fileprivate func unregisterHomeTarget(at slot: HomePosterSlot, owner: Namespace.ID) {
-        guard visibleTargets[slot]?.owner == owner else { return }
-        visibleTargets.removeValue(forKey: slot)
+    fileprivate func unregisterHomeAnchor(at slot: HomePosterSlot, owner: Namespace.ID) {
+        guard homeAnchors[slot]?.owner == owner else { return }
+        homeAnchors.removeValue(forKey: slot)
         if isClosing, hidesHomePoster(at: slot) { dismissImmediately() }
+    }
+
+    private func resolveTarget(for slot: HomePosterSlot) -> HeroPosterTarget? {
+        guard let entry = homeAnchors[slot],
+              let view = entry.view,
+              let window = view.window,
+              view.bounds.width > 0,
+              view.bounds.height > 0 else { return nil }
+        let frame = view.convert(view.bounds, to: window)
+        return HeroPosterTarget(slot: slot, owner: entry.owner, frame: frame, kind: entry.kind)
+    }
+
+    private func startClosingTrack() {
+        guard closingTrackLink == nil else { return }
+        let link = CADisplayLink(target: ClosingTrackProxy(controller: self), selector: #selector(ClosingTrackProxy.tick))
+        link.add(to: .main, forMode: .common)
+        closingTrackLink = link
+    }
+
+    private func stopClosingTrack() {
+        closingTrackLink?.invalidate()
+        closingTrackLink = nil
+    }
+
+    fileprivate func updateClosingReturnOffset() {
+        guard isClosing,
+              let end = phase == .reversing ? session?.origin : dismissFlight?.endTarget,
+              let target = resolveTarget(for: end.slot) else { return }
+        let dx = target.posterFrame.minX - end.posterFrame.minX
+        let dy = target.posterFrame.minY - end.posterFrame.minY
+        if abs(dx - returnOffset.width) > 0.25 || abs(dy - returnOffset.height) > 0.25 {
+            returnOffset = CGSize(width: dx, height: dy)
+        }
     }
 
     func reportDetailPosterFrame(_ frame: CGRect, for recordID: String) {
@@ -248,7 +352,7 @@ final class TicketTransitionController {
         ordinal: Int?
     ) -> Bool {
         guard !blocksHomeInteraction else { return true }
-        guard let origin = visibleTargets[slot] else { return false }
+        guard let origin = resolveTarget(for: slot) else { return false }
         if origin.isTicket {
             let haptic = UIImpactFeedbackGenerator(style: .medium)
             haptic.prepare()
@@ -321,7 +425,7 @@ final class TicketTransitionController {
     private func landing(for recordID: String) -> (poster: CGRect, target: HeroPosterTarget)? {
         guard let session, let poster = detailPosterFrames[recordID] else { return nil }
         let slot = recordID == session.record.id ? session.origin.slot : .list(recordID)
-        guard let target = visibleTargets[slot] else { return nil }
+        guard let target = resolveTarget(for: slot) else { return nil }
         let viewport = Self.activeKeyWindow()?.safeAreaLayoutGuide.layoutFrame ?? Self.windowBounds()
         let visiblePoster = poster.intersection(viewport)
         let visibleTarget = target.posterFrame.intersection(viewport)
@@ -340,11 +444,12 @@ final class TicketTransitionController {
 
         if phase == .entering, record?.id == session.record.id {
             // 轮播翻页途中打开又立即返回时，来源海报可能已经重新居中。
-            if let target = visibleTargets[session.origin.slot] {
+            if let target = resolveTarget(for: session.origin.slot) {
                 self.session?.origin = target
             }
             phase = .reversing
             syncHiddenSlots()
+            startClosingTrack()
             return
         }
 
@@ -363,9 +468,11 @@ final class TicketTransitionController {
         }
         phase = .dismissing
         syncHiddenSlots()
+        startClosingTrack()
     }
 
     private func resetMotion() {
+        stopClosingTrack()
         alignmentFallbackTask?.cancel()
         refreshRate.cancelEntry()
         detailPosterFrames.removeAll()
@@ -381,6 +488,7 @@ final class TicketTransitionController {
 
     /// 删除记录或接收分享时也可以直接结束转场。
     func dismissImmediately() {
+        stopClosingTrack()
         var tx = Transaction(animation: nil)
         tx.disablesAnimations = true
         withTransaction(tx) {
