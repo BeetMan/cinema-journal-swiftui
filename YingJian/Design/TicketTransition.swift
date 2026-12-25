@@ -77,6 +77,7 @@ struct HomePosterAnchor: ViewModifier {
                 .background {
                     PosterAnchorBridge(controller: controller, slot: slot, owner: owner, kind: kind)
                 }
+                .onDisappear { controller.homeAnchorDisappeared(at: slot, owner: owner) }
         } else {
             content
         }
@@ -226,11 +227,29 @@ final class TicketTransitionController {
     @ObservationIgnored private var closingTrackLink: CADisplayLink?
 
     private var alignmentFallbackTask: Task<Void, Never>?
+    private var closingFallbackTask: Task<Void, Never>?
+    @ObservationIgnored private var resignActiveObserver: NSObjectProtocol?
     private var hasAlignedTarget = false
     let refreshRate = RefreshRateController()
 
+    init() {
+        resignActiveObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.willResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isClosing else { return }
+                self.dismissImmediately()
+            }
+        }
+    }
+
     deinit {
         closingTrackLink?.invalidate()
+        if let resignActiveObserver {
+            NotificationCenter.default.removeObserver(resignActiveObserver)
+        }
     }
 
     var isActive: Bool { session != nil }
@@ -284,6 +303,12 @@ final class TicketTransitionController {
         if isClosing, hidesHomePoster(at: slot) { dismissImmediately() }
     }
 
+    /// 离屏收尾：仅在收拢目标滚出视图时立即结束，避免破坏仍在内存中的锚点缓存。
+    fileprivate func homeAnchorDisappeared(at slot: HomePosterSlot, owner: Namespace.ID) {
+        guard isClosing, hidesHomePoster(at: slot), homeAnchors[slot]?.owner == owner else { return }
+        dismissImmediately()
+    }
+
     private func resolveTarget(for slot: HomePosterSlot) -> HeroPosterTarget? {
         guard let entry = homeAnchors[slot],
               let view = entry.view,
@@ -306,10 +331,24 @@ final class TicketTransitionController {
         closingTrackLink = nil
     }
 
+    private func scheduleClosingFallback(sessionID: UUID, delayMs: Int) {
+        closingFallbackTask?.cancel()
+        closingFallbackTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(max(100, delayMs)))
+            guard !Task.isCancelled, let self,
+                  self.session?.id == sessionID, self.isClosing else { return }
+            self.dismissImmediately()
+        }
+    }
+
     fileprivate func updateClosingReturnOffset() {
         guard isClosing,
-              let end = phase == .reversing ? session?.origin : dismissFlight?.endTarget,
-              let target = resolveTarget(for: end.slot) else { return }
+              let end = phase == .reversing ? session?.origin : dismissFlight?.endTarget else { return }
+        guard let target = resolveTarget(for: end.slot),
+              target.posterFrame.intersects(Self.windowBounds()) else {
+            dismissImmediately()
+            return
+        }
         let dx = target.posterFrame.minX - end.posterFrame.minX
         let dy = target.posterFrame.minY - end.posterFrame.minY
         if abs(dx - returnOffset.width) > 0.25 || abs(dy - returnOffset.height) > 0.25 {
@@ -454,6 +493,7 @@ final class TicketTransitionController {
             phase = .reversing
             syncHiddenSlots()
             startClosingTrack()
+            scheduleClosingFallback(sessionID: session.id, delayMs: 550)
             return
         }
 
@@ -473,10 +513,14 @@ final class TicketTransitionController {
         phase = .dismissing
         syncHiddenSlots()
         startClosingTrack()
+        let fallbackMs = Int(((max(0.05, 0.36 - 0.1 * drag.progress)) + 0.20) * 1000)
+        scheduleClosingFallback(sessionID: session.id, delayMs: fallbackMs)
     }
 
     private func resetMotion() {
         stopClosingTrack()
+        closingFallbackTask?.cancel()
+        closingFallbackTask = nil
         alignmentFallbackTask?.cancel()
         refreshRate.cancelEntry()
         detailPosterFrames.removeAll()
@@ -493,6 +537,8 @@ final class TicketTransitionController {
     /// 删除记录或接收分享时也可以直接结束转场。
     func dismissImmediately() {
         stopClosingTrack()
+        closingFallbackTask?.cancel()
+        closingFallbackTask = nil
         var tx = Transaction(animation: nil)
         tx.disablesAnimations = true
         withTransaction(tx) {
